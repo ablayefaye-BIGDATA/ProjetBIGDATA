@@ -1,0 +1,24 @@
+# Secrets : ne JAMAIS commiter (penalite -2 si trouve dans l'historique Git)
+.env
+*.pem
+*.key
+credentials*
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+# Spark / Hadoop / Iceberg
+spark-warehouse/
+metastore_db/
+derby.log
+checkpoints/
+# Donnees volumineuses (a telecharger via le script, voir README)
+data/
+*.parquet
+*.csv
+# Volumes Docker, logs, IDE
+volumes/
+*.log
+.idea/
+.vscode/

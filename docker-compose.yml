@@ -1,0 +1,13 @@
+# DataPulse - profil leger (total < 11 Go).
+# A remplir brique par brique, en verifiant chaque service avant d'ajouter le suivant :
+#   1. HDFS (1 NameNode + 1 DataNode, replication 1)   ~1,5 Go
+#   2. Kafka KRaft (1 broker) + Kafdrop                 ~1,5 Go
+#   3. Spark (1 master + 1 worker, executeur 2 Go)      ~3 Go
+#   4. Catalogue Iceberg (REST ou JDBC)                 ~0,5 Go
+#   5. Airflow (LocalExecutor) + PostgreSQL             ~1,5 Go
+#   6. MongoDB                                          ~1,5 Go
+#   7. Metabase                                         ~0,5 Go
+#   8. Reverse proxy HTTPS (Caddy/Traefik/Nginx)
+# Regles : mem_limit sur chaque service, restart: unless-stopped,
+# aucun port d'administration expose (seul le proxy ecoute sur 80/443).
+services: {}
