@@ -138,7 +138,18 @@ Cette table est mise à jour à chaque fusion dans `main`.
    docker compose ps
    ```
    Le premier démarrage télécharge plusieurs images lourdes (compter plusieurs minutes).
-5. Charger les données : *(à documenter par Omar et Mouhamed : téléchargement d'Olist et lancement du générateur)*
+5. Charger les données :
+   - **Olist → HDFS (fichiers bruts)** : téléchargement automatique depuis Kaggle (sans clé API ; sinon renseigner `KAGGLE_USERNAME` et `KAGGLE_KEY`), dépôt dans `/datalake/bronze/olist/date=AAAA-MM-JJ/` via WebHDFS. Idempotent : une relance pour la même date ne refait rien.
+     ```bash
+     docker exec airflow-scheduler python /opt/airflow/ingestion/olist/download_olist.py --date 2026-12-07
+     ```
+   - **HDFS → tables Iceberg bronze** (`lakehouse.bronze.olist_*`, 9 tables, environ 1,55 million de lignes, colonnes en texte, partition `_ingest_date`) :
+     ```bash
+     docker exec spark-master /opt/spark/bin/spark-submit \
+       --master spark://spark-master:7077 --executor-memory 1g --total-executor-cores 1 \
+       /opt/spark-apps/batch/olist_to_bronze.py --date 2026-12-07
+     ```
+   - *(générateur d'historique synthétique et producteur Kafka : à documenter)*
 6. Vérifier : `./verify.sh` puis `make test`
 
 **Chaque membre fait tourner sa propre copie de la plateforme sur sa machine** : les données et les topics créés chez l'un ne sont pas visibles chez les autres. Seul le code est partagé, via GitHub.
