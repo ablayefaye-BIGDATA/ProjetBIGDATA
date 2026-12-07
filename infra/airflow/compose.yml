@@ -1,0 +1,73 @@
+x-airflow-common: &airflow-common
+  image: apache/airflow:2.10.5
+  restart: unless-stopped
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/airflow
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY}
+    AIRFLOW__WEBSERVER__WORKERS: "2"
+  volumes:
+    - ../../airflow/dags:/opt/airflow/dags
+    - airflow_logs:/opt/airflow/logs
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: airflow
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d airflow"]
+      interval: 5s
+      retries: 10
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  airflow-init:
+    <<: *airflow-common
+    container_name: airflow-init
+    restart: "no"
+    entrypoint: /bin/bash
+    environment:
+      <<: *airflow-env
+      ADMIN_USER: ${AIRFLOW_ADMIN_USER}
+      ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+      VIEWER_PASSWORD: ${AIRFLOW_VIEWER_PASSWORD}
+    command:
+      - -c
+      - |
+        airflow db migrate
+        airflow users create --username "$$ADMIN_USER" --password "$$ADMIN_PASSWORD" --firstname Admin --lastname DataPulse --role Admin --email admin@example.com || true
+        airflow users create --username correcteur --password "$$VIEWER_PASSWORD" --firstname Correcteur --lastname Lecture --role Viewer --email correcteur@example.com || true
+
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: airflow-webserver
+    command: webserver
+    mem_limit: 768m
+    ports:
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: airflow-scheduler
+    command: scheduler
+    mem_limit: 768m
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  postgres_data:
+  airflow_logs:
