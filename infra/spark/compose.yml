@@ -1,0 +1,31 @@
+services:
+  spark-master:
+    image: apache/spark:3.5.3-python3
+    container_name: spark-master
+    hostname: spark-master
+    restart: unless-stopped
+    mem_limit: 768m
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
+    environment:
+      SPARK_MASTER_HOST: spark-master
+      SPARK_DAEMON_MEMORY: 512m
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ../../spark:/opt/spark-apps
+
+  spark-worker:
+    image: apache/spark:3.5.3-python3
+    container_name: spark-worker
+    hostname: spark-worker
+    restart: unless-stopped
+    mem_limit: 2560m
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
+    environment:
+      SPARK_WORKER_MEMORY: 2g
+      SPARK_WORKER_CORES: 2
+      SPARK_DAEMON_MEMORY: 256m
+    depends_on:
+      - spark-master
+    volumes:
+      - ../../spark:/opt/spark-apps
