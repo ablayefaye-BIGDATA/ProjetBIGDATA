@@ -5,3 +5,5 @@ include:
   - infra/hadoop/compose.yml
   - infra/spark/compose.yml
   - infra/airflow/compose.yml
+  - infra/mongo/compose.yml
+  - infra/metabase/compose.yml
