@@ -9,6 +9,7 @@ x-airflow-common: &airflow-common
     AIRFLOW__WEBSERVER__WORKERS: "2"
   volumes:
     - ../../airflow/dags:/opt/airflow/dags
+    - ../../ingestion:/opt/airflow/ingestion:ro
     - airflow_logs:/opt/airflow/logs
   depends_on:
     postgres:
