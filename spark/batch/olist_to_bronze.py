@@ -9,10 +9,15 @@ Idempotence : chaque table est partitionnée par _ingest_date et l'écriture rem
 uniquement la partition de la date traitée (overwritePartitions). Relancer le job pour la
 même date donne exactement le même nombre de lignes.
 
+Deux sources partagent ce chargeur :
+  - olist : les 9 CSV téléchargés -> lakehouse.bronze.olist_* ;
+  - synth : l'historique généré par generate_synth_history.py -> lakehouse.bronze.synth_*
+    (5 tables, même format que les fichiers Olist correspondants).
+
 Lancement :
     docker exec spark-master /opt/spark/bin/spark-submit \
       --master spark://spark-master:7077 --executor-memory 1g --total-executor-cores 1 \
-      /opt/spark-apps/batch/olist_to_bronze.py --date 2026-12-07
+      /opt/spark-apps/batch/olist_to_bronze.py --date 2026-12-07 [--source synth]
 """
 
 from __future__ import annotations
@@ -24,7 +29,7 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 CATALOG = "lakehouse"
-DEFAULT_RAW_BASE = "hdfs://namenode:8020/datalake/bronze/olist"
+RAW_ROOT = "hdfs://namenode:8020/datalake/bronze"
 MANIFEST_NAME = "_MANIFEST.json"
 
 # Table bronze -> (fichier source, colonnes attendues dans l'ordre du fichier).
@@ -58,10 +63,22 @@ OLIST_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
 
 METADATA_COLUMNS = ("_ingest_date", "_source_file", "_ingested_at")
 
+# Tables produites par le générateur d'historique synthétique (même format que chez Olist).
+SYNTH_TABLES = ("olist_orders", "olist_order_items", "olist_order_payments",
+                "olist_order_reviews", "olist_customers")
 
-def bronze_ddl(table: str, catalog: str = CATALOG) -> str:
-    """DDL Iceberg d'une table bronze (même contenu que sql/ddl/01_bronze_olist.sql)."""
-    _, columns = OLIST_TABLES[table]
+# Source -> {spécification de fichier (clé de OLIST_TABLES) : nom de la table bronze}.
+SOURCES: dict[str, dict[str, str]] = {
+    "olist": {spec: spec for spec in OLIST_TABLES},
+    "synth": {spec: "synth_" + spec.removeprefix("olist_") for spec in SYNTH_TABLES},
+}
+
+
+def bronze_ddl(spec: str, catalog: str = CATALOG, table: str | None = None) -> str:
+    """DDL Iceberg d'une table bronze (même contenu que sql/ddl/01_bronze_olist.sql).
+    `spec` désigne le format de fichier ; `table` le nom de la table (par défaut le même)."""
+    _, columns = OLIST_TABLES[spec]
+    table = table or spec
     cols = ",\n  ".join(f"{name} STRING" for name in columns)
     return (
         f"CREATE TABLE IF NOT EXISTS {catalog}.bronze.{table} (\n  {cols},\n"
@@ -133,19 +150,20 @@ def hdfs_exists(spark: SparkSession, path: str) -> bool:
     return fs.exists(hadoop_path)
 
 
-def load_date(spark: SparkSession, ingest_date: str, raw_base: str, catalog: str = CATALOG) -> dict[str, int]:
-    raw_dir = f"{raw_base.rstrip('/')}/date={ingest_date}"
+def load_date(spark: SparkSession, ingest_date: str, raw_base: str | None = None,
+              source: str = "olist", catalog: str = CATALOG) -> dict[str, int]:
+    raw_dir = f"{(raw_base or f'{RAW_ROOT}/{source}').rstrip('/')}/date={ingest_date}"
     if not hdfs_exists(spark, f"{raw_dir}/{MANIFEST_NAME}"):
-        raise FileNotFoundError(
-            f"{raw_dir}/{MANIFEST_NAME} absent : lancer d'abord ingestion/olist/download_olist.py "
-            f"--date {ingest_date}")
+        producer = ("ingestion/olist/download_olist.py" if source == "olist"
+                    else "spark/batch/generate_synth_history.py")
+        raise FileNotFoundError(f"{raw_dir}/{MANIFEST_NAME} absent : lancer d'abord {producer} --date {ingest_date}")
 
     spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {catalog}.bronze")
     counts = {}
-    for table in OLIST_TABLES:
+    for spec, table in SOURCES[source].items():
         full_name = f"{catalog}.bronze.{table}"
-        spark.sql(bronze_ddl(table, catalog))
-        df = prepare_bronze(spark, table, raw_dir, ingest_date)
+        spark.sql(bronze_ddl(spec, catalog, table))
+        df = prepare_bronze(spark, spec, raw_dir, ingest_date)
         df.writeTo(full_name).overwritePartitions()
         counts[table] = spark.table(full_name).where(F.col("_ingest_date") == ingest_date).count()
         print(f"[bronze] {full_name} date={ingest_date} : {counts[table]:,} lignes", flush=True)
@@ -153,15 +171,16 @@ def load_date(spark: SparkSession, ingest_date: str, raw_base: str, catalog: str
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="CSV bruts Olist (HDFS) -> tables Iceberg bronze")
+    parser = argparse.ArgumentParser(description="CSV bruts (HDFS) -> tables Iceberg bronze")
     parser.add_argument("--date", default=dt.date.today().isoformat(), help="date d'ingestion AAAA-MM-JJ")
-    parser.add_argument("--raw-base", default=DEFAULT_RAW_BASE)
+    parser.add_argument("--source", choices=sorted(SOURCES), default="olist")
+    parser.add_argument("--raw-base", default=None, help=f"défaut : {RAW_ROOT}/<source>")
     args = parser.parse_args()
     dt.date.fromisoformat(args.date)  # validation du format
 
-    spark = SparkSession.builder.appName(f"olist-to-bronze-{args.date}").getOrCreate()
+    spark = SparkSession.builder.appName(f"{args.source}-to-bronze-{args.date}").getOrCreate()
     try:
-        counts = load_date(spark, args.date, args.raw_base)
+        counts = load_date(spark, args.date, args.raw_base, args.source)
         print(f"[bronze] total : {sum(counts.values()):,} lignes pour {len(counts)} tables", flush=True)
     finally:
         spark.stop()
