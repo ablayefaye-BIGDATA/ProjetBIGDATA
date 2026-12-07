@@ -19,6 +19,67 @@ Plateforme qui croise un historique de commerce en ligne (traité en batch) avec
 - Vidéo de démonstration : \<lien non répertorié\> (à compléter)
 - Fiche de vérification pour le correcteur : voir [GRADING.md](GRADING.md)
 
+
+## Pull requests, CI/CD et déploiement
+
+### Principe
+Tout ce qui est **fusionné dans `main` est déployé en production** (si le déploiement est activé). Rien n'arrive dans `main` sans passer par une pull request, relue et validée par les contrôles automatiques.
+
+```
+branche feat/xxx ──► pull request ──► contrôles automatiques + relecture ──► fusion dans main ──► déploiement
+```
+
+### Règles de pull request
+1. **Personne ne commite directement sur `main`.** Une branche par tâche, puis une pull request.
+2. **Nom de branche** : `feat/<sujet>`, `fix/<sujet>`, `docs/<sujet>`, `test/<sujet>`, `chore/<sujet>` ou `refactor/<sujet>` (minuscules, chiffres, tirets). Exemple : `feat/batch-bronze-olist`.
+3. **Titre de la pull request** : `type(portée): description`. Exemple : `feat(infra): ajout du catalogue Iceberg`.
+4. **Chaque commit** suit le même format : `feat:`, `fix:`, `docs:`, `test:`, `chore:` ou `refactor:`.
+5. **Description obligatoire** : remplir le modèle proposé automatiquement (description, comment tester, checklist). Toutes les cases de la checklist doivent être cochées.
+6. **Une approbation minimum** d'un autre membre du groupe. On ne valide pas sa propre pull request.
+7. **Tous les contrôles automatiques doivent être verts** et **toutes les discussions résolues** avant la fusion.
+8. **Interdits dans une pull request** : fichiers `.env`, clés (`.pem`, `.key`), données (`.csv`, `.parquet`, hors dossier `tests/`).
+9. **Petites pull requests** : une pull request, un sujet. Elle doit pouvoir se relire en quelques minutes.
+10. Si un contrôle échoue, on corrige dans la même branche (un nouveau commit relance les contrôles). On ne contourne jamais une règle.
+
+### Ce que vérifient les pipelines (dossier `.github/workflows/`)
+
+| Fichier | Quand | Contrôle |
+|---|---|---|
+| `pr-rules.yml` | Sur chaque pull request | Nom de branche, titre, messages de commit, description et checklist, fichiers interdits |
+| `ci-cd.yml`, job *Qualité du code* | Pull request et `main` | Syntaxe YAML, `shellcheck` sur `verify.sh`, validité de `docker compose config` |
+| `ci-cd.yml`, job *Détection de secrets* | Pull request et `main` | Recherche de mots de passe et clés dans tout l'historique Git (gitleaks) |
+| `ci-cd.yml`, job *Tests unitaires* | Pull request et `main` | `pytest tests/` |
+| `ci-cd.yml`, job *Déploiement en production* | Uniquement après fusion dans `main` | Mise à jour du serveur, redémarrage des services, retour arrière automatique en cas d'échec |
+
+### Réglages GitHub à faire une fois (responsable de l'intégration)
+**Settings → Branches → Add branch ruleset (ou Add rule) sur `main`** :
+- Require a pull request before merging, avec **1 approbation** minimum
+- Dismiss stale pull request approvals when new commits are pushed
+- Require conversation resolution before merging
+- Require status checks to pass before merging, en sélectionnant : *Règles de pull request*, *Qualité du code*, *Détection de secrets*, *Tests unitaires* (ces noms n'apparaissent dans la liste qu'après un premier passage des pipelines)
+- Require branches to be up to date before merging
+- Block force pushes et restrict deletions
+- Cocher aussi « Do not allow bypassing the above settings » pour que la règle s'applique à tous
+- **Settings → General → Pull Requests** : n'autoriser que *Squash merging* et activer *Automatically delete head branches*
+
+### Déploiement en production
+Le déploiement est **désactivé tant que `DEPLOY_ENABLED` n'est pas à `true`** (l'hébergement n'est pas encore décidé). Pour l'activer :
+
+1. **Sur le serveur** : Docker et Docker Compose installés, un utilisateur de déploiement dans le groupe `docker`, le dépôt cloné dans un dossier sans espace (par exemple `/opt/datapulse`), et le fichier `.env` créé **à la main sur le serveur** (jamais dans Git) à partir de `.env.example`.
+2. **Créer une clé SSH dédiée** : `ssh-keygen -t ed25519 -f deploy_key -N ""`. Ajouter `deploy_key.pub` dans `~/.ssh/authorized_keys` de l'utilisateur de déploiement.
+3. **Récupérer l'empreinte du serveur** : `ssh-keyscan -p 22 <adresse-du-serveur>`.
+4. **Dans GitHub, Settings → Secrets and variables → Actions** :
+   - Secrets : `SSH_PRIVATE_KEY` (contenu de `deploy_key`) et `SSH_KNOWN_HOSTS` (sortie de `ssh-keyscan`)
+   - Variables : `SSH_HOST`, `SSH_USER`, `DEPLOY_PATH`, `SSH_PORT` (optionnelle, 22 par défaut) et enfin `DEPLOY_ENABLED = true`
+5. Supprimer ensuite la clé privée de votre machine.
+
+À chaque fusion dans `main`, le serveur récupère la version exacte validée, reconstruit et relance les conteneurs, attend 30 secondes puis vérifie qu'aucun service ne redémarre en boucle ou ne s'est arrêté en erreur. **Si un service est en échec, la version précédente est remise automatiquement** et le déploiement est marqué en échec. Les données (volumes HDFS, Kafka, MongoDB) ne sont jamais effacées par un déploiement.
+
+### Limites à connaître
+- Un déploiement reste un redémarrage : de courtes interruptions du tableau de bord sont possibles.
+- Un retour arrière remet le **code** de la version précédente, pas les données : une migration de données se prépare à part.
+- Si le serveur n'est pas joignable depuis Internet en SSH (machine d'un membre derrière Cloudflare Tunnel), il faut un *runner* GitHub auto-hébergé sur cette machine (voir la documentation GitHub Actions « self-hosted runners »).
+
 ## Architecture
 
 ```
