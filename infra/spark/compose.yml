@@ -13,6 +13,7 @@ services:
       - "127.0.0.1:8080:8080"
     volumes:
       - ../../spark:/opt/spark-apps
+      - ./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
 
   spark-worker:
     image: apache/spark:3.5.3-python3
