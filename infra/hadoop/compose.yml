@@ -1,0 +1,36 @@
+services:
+  namenode:
+    image: apache/hadoop:3.3.6
+    container_name: namenode
+    hostname: namenode
+    user: root
+    restart: unless-stopped
+    mem_limit: 768m
+    command: ["bash", "-c", "[ -d /hadoop/dfs/name/current ] || hdfs namenode -format -force -nonInteractive; exec hdfs namenode"]
+    env_file: ./config
+    environment:
+      HADOOP_HEAPSIZE_MAX: 512m
+    ports:
+      - "127.0.0.1:9870:9870"
+    volumes:
+      - namenode_data:/hadoop/dfs/name
+
+  datanode:
+    image: apache/hadoop:3.3.6
+    container_name: datanode
+    hostname: datanode
+    user: root
+    restart: unless-stopped
+    mem_limit: 768m
+    command: ["hdfs", "datanode"]
+    env_file: ./config
+    environment:
+      HADOOP_HEAPSIZE_MAX: 512m
+    depends_on:
+      - namenode
+    volumes:
+      - datanode_data:/hadoop/dfs/data
+
+volumes:
+  namenode_data:
+  datanode_data:

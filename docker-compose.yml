@@ -2,3 +2,4 @@
 services: {}
 include:
   - infra/kafka/compose.yml
+  - infra/hadoop/compose.yml
