@@ -2,8 +2,9 @@
 
 Lit les fichiers déposés par ingestion/olist/download_olist.py dans
 hdfs://namenode:8020/datalake/bronze/olist/date=AAAA-MM-JJ/ et les charge **tels quels** :
-toutes les colonnes restent en STRING (le typage se fait en silver), avec trois colonnes
-techniques ajoutées : _ingest_date, _source_file, _ingested_at.
+toutes les colonnes restent en STRING (le typage se fait en silver), avec quatre colonnes
+techniques ajoutées : _ingest_date, _source_file, _ingested_at et origine (« reel » pour Olist,
+« synthetique » pour l'historique généré), conservée ensuite en silver et en gold.
 
 Idempotence : chaque table est partitionnée par _ingest_date et l'écriture remplace
 uniquement la partition de la date traitée (overwritePartitions). Relancer le job pour la
@@ -61,7 +62,9 @@ OLIST_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "product_category_name", "product_category_name_english")),
 }
 
-METADATA_COLUMNS = ("_ingest_date", "_source_file", "_ingested_at")
+# Colonnes techniques ajoutées en bronze, dans l'ordre de la table.
+METADATA_COLUMNS = {"_ingest_date": "DATE", "_source_file": "STRING", "_ingested_at": "TIMESTAMP",
+                    "origine": "STRING"}
 
 # Tables produites par le générateur d'historique synthétique (même format que chez Olist).
 SYNTH_TABLES = ("olist_orders", "olist_order_items", "olist_order_payments",
@@ -73,16 +76,19 @@ SOURCES: dict[str, dict[str, str]] = {
     "synth": {spec: "synth_" + spec.removeprefix("olist_") for spec in SYNTH_TABLES},
 }
 
+# Valeur de la colonne origine selon la source (fiche de cadrage : traçabilité réel / synthétique).
+ORIGINES = {"olist": "reel", "synth": "synthetique"}
+
 
 def bronze_ddl(spec: str, catalog: str = CATALOG, table: str | None = None) -> str:
     """DDL Iceberg d'une table bronze (même contenu que sql/ddl/01_bronze_olist.sql).
     `spec` désigne le format de fichier ; `table` le nom de la table (par défaut le même)."""
     _, columns = OLIST_TABLES[spec]
     table = table or spec
-    cols = ",\n  ".join(f"{name} STRING" for name in columns)
+    cols = ",\n  ".join([f"{name} STRING" for name in columns]
+                         + [f"{name} {kind}" for name, kind in METADATA_COLUMNS.items()])
     return (
-        f"CREATE TABLE IF NOT EXISTS {catalog}.bronze.{table} (\n  {cols},\n"
-        "  _ingest_date DATE,\n  _source_file STRING,\n  _ingested_at TIMESTAMP\n)\n"
+        f"CREATE TABLE IF NOT EXISTS {catalog}.bronze.{table} (\n  {cols}\n)\n"
         "USING iceberg\nPARTITIONED BY (_ingest_date)\n"
         "TBLPROPERTIES ('format-version'='2', 'write.format.default'='parquet')"
     )
@@ -90,7 +96,7 @@ def bronze_ddl(spec: str, catalog: str = CATALOG, table: str | None = None) -> s
 
 def clean_header(name: str) -> str:
     """Supprime le BOM UTF-8, les espaces et les retours chariot d'un nom de colonne."""
-    return name.replace("﻿", "").strip().lower()
+    return name.replace("\ufeff", "").strip().lower()
 
 
 def normalize_columns(df: DataFrame) -> DataFrame:
@@ -126,21 +132,23 @@ def strip_carriage_returns(df: DataFrame) -> DataFrame:
     return df.withColumn(last, F.regexp_replace(F.col(last), "\r$", ""))
 
 
-def add_ingest_metadata(df: DataFrame, ingest_date: str, source_file: str) -> DataFrame:
+def add_ingest_metadata(df: DataFrame, ingest_date: str, source_file: str, origine: str) -> DataFrame:
     return (
         df.withColumn("_ingest_date", F.lit(ingest_date).cast("date"))
         .withColumn("_source_file", F.lit(source_file))
         .withColumn("_ingested_at", F.current_timestamp())
+        .withColumn("origine", F.lit(origine))
     )
 
 
-def prepare_bronze(spark: SparkSession, table: str, raw_dir: str, ingest_date: str) -> DataFrame:
+def prepare_bronze(spark: SparkSession, table: str, raw_dir: str, ingest_date: str,
+                   origine: str = "reel") -> DataFrame:
     file_name, expected = OLIST_TABLES[table]
     path = f"{raw_dir}/{file_name}"
     df = normalize_columns(read_raw_csv(spark, path))
     check_columns(df.columns, expected, table)
     df = strip_carriage_returns(df.select(*expected))
-    return add_ingest_metadata(df, ingest_date, path)
+    return add_ingest_metadata(df, ingest_date, path, origine)
 
 
 def hdfs_exists(spark: SparkSession, path: str) -> bool:
@@ -148,6 +156,19 @@ def hdfs_exists(spark: SparkSession, path: str) -> bool:
     hadoop_path = jvm.org.apache.hadoop.fs.Path(path)
     fs = hadoop_path.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
     return fs.exists(hadoop_path)
+
+
+def missing_metadata_columns(existing: list[str]) -> list[str]:
+    """Colonnes techniques absentes d'une table bronze créée par une version antérieure."""
+    return [name for name in METADATA_COLUMNS if name not in existing]
+
+
+def evolve_schema(spark: SparkSession, full_name: str) -> None:
+    """Évolution de schéma Iceberg : ajoute les colonnes manquantes sans réécrire les données
+    (les lignes déjà chargées lisent NULL pour la nouvelle colonne)."""
+    for name in missing_metadata_columns(spark.table(full_name).columns):
+        spark.sql(f"ALTER TABLE {full_name} ADD COLUMN {name} {METADATA_COLUMNS[name]}")
+        print(f"[bronze] {full_name} : colonne {name} ajoutée (évolution de schéma)", flush=True)
 
 
 def load_date(spark: SparkSession, ingest_date: str, raw_base: str | None = None,
@@ -163,7 +184,8 @@ def load_date(spark: SparkSession, ingest_date: str, raw_base: str | None = None
     for spec, table in SOURCES[source].items():
         full_name = f"{catalog}.bronze.{table}"
         spark.sql(bronze_ddl(spec, catalog, table))
-        df = prepare_bronze(spark, spec, raw_dir, ingest_date)
+        evolve_schema(spark, full_name)
+        df = prepare_bronze(spark, spec, raw_dir, ingest_date, ORIGINES[source])
         df.writeTo(full_name).overwritePartitions()
         counts[table] = spark.table(full_name).where(F.col("_ingest_date") == ingest_date).count()
         print(f"[bronze] {full_name} date={ingest_date} : {counts[table]:,} lignes", flush=True)

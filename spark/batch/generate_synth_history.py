@@ -1,24 +1,27 @@
 """Générateur d'historique synthétique calé sur Olist (complément de volume, thème T4).
 
 Olist ne contient qu'environ 1,55 million de lignes ; le sujet exige au moins 5 millions
-d'enregistrements. Ce job produit un historique synthétique **réaliste** par rééchantillonnage :
+d'enregistrements. Ce job produit un historique synthétique par rééchantillonnage, conformément
+à la fiche de cadrage :
 
-  - chaque commande Olist réelle sert de modèle à `--replicas` copies ;
-  - chaque copie reçoit de nouveaux identifiants (MD5 déterministe), un décalage d'un nombre
-    entier de **semaines** (l'heure et le jour de la semaine sont conservés, donc les profils
-    « même heure / même jour » utilisés par les indicateurs croisés restent ceux d'Olist) et un
-    facteur de prix entre 0,90 et 1,10 appliqué à toute la commande (articles, frais de port et
-    paiements restent cohérents entre eux) ;
-  - produits, vendeurs, statut, nombre d'articles, moyens de paiement, note d'avis et délais
-    de livraison sont ceux de la commande modèle, ce qui conserve les distributions d'Olist ;
-  - les avis synthétiques n'ont pas de texte (titre et commentaire vides).
+  - Distributions reprises : chaque commande Olist valide sert de modèle à `--replicas` copies,
+    avec ses catégories, États, prix et frais de port, nombre d'articles, types de paiement et
+    échéances, note d'avis et délais de livraison.
+  - Saisonnalité : la copie n°k est décalée de k années, arrondies à un nombre entier de semaines
+    (round(k × 365,2425 / 7)). L'heure et le jour de la semaine sont exacts, le mois est conservé
+    à 3 jours près : les profils par mois, jour de semaine et heure sont ceux d'Olist.
+  - Cohérence : seules les commandes modèles ayant au moins un article, au moins un paiement et
+    des dates dans l'ordre achat <= validation <= expédition <= livraison sont copiées ; chaque
+    commande synthétique a son client ; un facteur de prix de 0,90 à 1,10 est appliqué à toute la
+    commande et le total des paiements est égal, au centime près, à la somme des prix et des frais
+    de port.
+  - Traçabilité : identifiants MD5 déterministes (graine fixe) ; la colonne origine vaut
+    « synthetique » dès le chargement en bronze (olist_to_bronze.py --source synth).
+  - Avis synthétiques sans texte (titre et commentaire vides).
 
 Le résultat est écrit comme une **source brute** : des CSV au format Olist dans
-hdfs://namenode:8020/datalake/bronze/synth/date=AAAA-MM-JJ/, puis chargé dans les tables
-lakehouse.bronze.synth_* par olist_to_bronze.py --source synth.
-
-Déterministe et idempotent : avec la même graine et les mêmes paramètres, une relance produit
-exactement les mêmes fichiers (mode overwrite).
+hdfs://namenode:8020/datalake/bronze/synth/date=AAAA-MM-JJ/ (relance idempotente : mode overwrite,
+même graine -> mêmes fichiers).
 
 Lancement (après le chargement d'Olist en bronze) :
     docker exec spark-master /opt/spark/bin/spark-submit \
@@ -32,7 +35,7 @@ import argparse
 import datetime as dt
 import json
 
-from pyspark.sql import Column, DataFrame, SparkSession
+from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
 from olist_to_bronze import CATALOG, MANIFEST_NAME, OLIST_TABLES, SYNTH_TABLES
@@ -40,12 +43,23 @@ from olist_to_bronze import CATALOG, MANIFEST_NAME, OLIST_TABLES, SYNTH_TABLES
 DEFAULT_OUT_BASE = "hdfs://namenode:8020/datalake/bronze/synth"
 TS_FORMAT = "yyyy-MM-dd HH:mm:ss"
 SECONDS_PER_WEEK = 7 * 24 * 3600
+DAYS_PER_YEAR = 365.2425
 OLIST_LAST_DAY = dt.date(2018, 10, 17)  # dernière commande du jeu Olist
+MONEY = "decimal(12,2)"
+
+# Dates d'une commande, dans l'ordre chronologique attendu.
+ORDER_DATES = ("order_purchase_timestamp", "order_approved_at",
+               "order_delivered_carrier_date", "order_delivered_customer_date")
 
 
-def max_weeks_for(ingest_date: str) -> int:
-    """Décalage maximal pour que les commandes synthétiques restent antérieures à la date."""
-    return max(1, (dt.date.fromisoformat(ingest_date) - OLIST_LAST_DAY).days // 7)
+def max_years_for(ingest_date: str) -> int:
+    """Nombre maximal de copies (une par année de décalage) restant antérieures à la date."""
+    return max(1, int((dt.date.fromisoformat(ingest_date) - OLIST_LAST_DAY).days // DAYS_PER_YEAR))
+
+
+def weeks_for_years(years: int) -> int:
+    """Décalage en semaines entières le plus proche de `years` années."""
+    return round(years * DAYS_PER_YEAR / 7)
 
 
 def _hash_id(*parts) -> Column:
@@ -53,11 +67,28 @@ def _hash_id(*parts) -> Column:
     return F.md5(F.concat_ws("#", *[p if isinstance(p, Column) else F.lit(str(p)) for p in parts]))
 
 
-def build_order_map(orders: DataFrame, replicas: int, seed: int, max_weeks: int) -> DataFrame:
+def _ts(column: str) -> Column:
+    return F.to_timestamp(F.col(column), TS_FORMAT)
+
+
+def valid_template_orders(orders: DataFrame, items: DataFrame, payments: DataFrame) -> DataFrame:
+    """Commandes Olist utilisables comme modèles : au moins un article, au moins un paiement,
+    date d'achat renseignée et dates (renseignées) dans l'ordre chronologique."""
+    in_order = _ts(ORDER_DATES[0]).isNotNull()
+    for i, earlier in enumerate(ORDER_DATES):
+        for later in ORDER_DATES[i + 1:]:
+            in_order &= _ts(earlier).isNull() | _ts(later).isNull() | (_ts(earlier) <= _ts(later))
+    return (
+        orders.where(in_order)
+        .join(items.select("order_id").distinct(), "order_id", "left_semi")
+        .join(payments.select("order_id").distinct(), "order_id", "left_semi")
+    )
+
+
+def build_order_map(templates: DataFrame, replicas: int, seed: int) -> DataFrame:
     """Une ligne par (commande modèle, copie) : nouveaux identifiants, décalage, facteur de prix."""
-    copies = orders.select("order_id", "customer_id").crossJoin(
-        orders.sparkSession.range(1, replicas + 1).withColumnRenamed("id", "replica"))
-    weeks_hash = F.xxhash64("order_id", "replica", F.lit(seed), F.lit("weeks"))
+    copies = templates.select("order_id", "customer_id").crossJoin(
+        templates.sparkSession.range(1, replicas + 1).withColumnRenamed("id", "replica"))
     price_hash = F.xxhash64("order_id", "replica", F.lit(seed), F.lit("price"))
     return copies.select(
         "order_id",
@@ -65,7 +96,7 @@ def build_order_map(orders: DataFrame, replicas: int, seed: int, max_weeks: int)
         "replica",
         _hash_id("o", F.col("order_id"), F.col("replica"), seed).alias("new_order_id"),
         _hash_id("c", F.col("customer_id"), F.col("replica"), seed).alias("new_customer_id"),
-        (F.pmod(weeks_hash, F.lit(max_weeks)) + 1).alias("weeks"),
+        F.round(F.col("replica") * F.lit(DAYS_PER_YEAR / 7)).cast("long").alias("weeks"),
         (F.lit(0.9) + F.pmod(price_hash, F.lit(2001)) / F.lit(10000.0)).alias("price_factor"),
     )
 
@@ -76,13 +107,14 @@ def shift_ts(column: str) -> Column:
     return F.date_format(F.timestamp_seconds(seconds), TS_FORMAT).alias(column)
 
 
-def money(column: str) -> Column:
-    return F.format_string("%.2f", F.col(column).cast("double") * F.col("price_factor")).alias(column)
+def scaled_money(column: str) -> Column:
+    """Montant multiplié par le facteur de prix et arrondi au centime."""
+    return (F.col(column).cast("double") * F.col("price_factor")).cast(MONEY)
 
 
-def synth_orders(orders: DataFrame, order_map: DataFrame) -> DataFrame:
+def synth_orders(templates: DataFrame, order_map: DataFrame) -> DataFrame:
     _, cols = OLIST_TABLES["olist_orders"]
-    joined = orders.drop("customer_id").join(order_map, "order_id")
+    joined = templates.drop("customer_id").join(order_map, "order_id")
     exprs = {
         "order_id": F.col("new_order_id").alias("order_id"),
         "customer_id": F.col("new_customer_id").alias("customer_id"),
@@ -97,17 +129,38 @@ def synth_order_items(items: DataFrame, order_map: DataFrame) -> DataFrame:
     exprs = {
         "order_id": F.col("new_order_id").alias("order_id"),
         "shipping_limit_date": shift_ts("shipping_limit_date"),
-        "price": money("price"),
-        "freight_value": money("freight_value"),
+        "price": scaled_money("price").cast("string").alias("price"),
+        "freight_value": scaled_money("freight_value").cast("string").alias("freight_value"),
     }
     return joined.select(*[exprs.get(c, F.col(c)) for c in cols])
 
 
-def synth_order_payments(payments: DataFrame, order_map: DataFrame) -> DataFrame:
+def synth_order_payments(payments: DataFrame, synth_items: DataFrame, order_map: DataFrame) -> DataFrame:
+    """Paiements du modèle (types, échéances) dont la somme vaut exactement le total de la commande
+    synthétique : le total est réparti au prorata des montants d'origine, le plus gros paiement
+    absorbant l'écart d'arrondi (il ne peut donc pas devenir négatif)."""
     _, cols = OLIST_TABLES["olist_order_payments"]
-    joined = payments.join(order_map.drop("customer_id"), "order_id")
-    exprs = {"order_id": F.col("new_order_id").alias("order_id"), "payment_value": money("payment_value")}
-    return joined.select(*[exprs.get(c, F.col(c)) for c in cols])
+    totals = synth_items.groupBy(F.col("order_id").alias("new_order_id")).agg(
+        F.sum(F.col("price").cast(MONEY) + F.col("freight_value").cast(MONEY)).alias("order_total"))
+    per_order = Window.partitionBy("new_order_id")
+    largest_first = Window.partitionBy("new_order_id").orderBy(
+        F.col("weight").desc(), F.col("payment_sequential").cast("int"), F.col("payment_type"))
+    value = F.col("payment_value").cast("double")
+    paid = F.sum(value).over(per_order)
+    weighted = (
+        payments.join(order_map.select("order_id", "new_order_id"), "order_id")
+        .join(totals, "new_order_id")
+        .withColumn("weight", F.when(paid > 0, value / paid).otherwise(1.0 / F.count(F.lit(1)).over(per_order)))
+        .withColumn("share", (F.col("order_total") * F.col("weight")).cast(MONEY))
+        .withColumn("absorbs", F.row_number().over(largest_first) == 1)
+        .withColumn("others", F.sum(F.when(~F.col("absorbs"), F.col("share")).otherwise(F.lit(0))).over(per_order))
+    )
+    exprs = {
+        "order_id": F.col("new_order_id").alias("order_id"),
+        "payment_value": F.when(F.col("absorbs"), F.col("order_total") - F.col("others"))
+        .otherwise(F.col("share")).cast(MONEY).cast("string").alias("payment_value"),
+    }
+    return weighted.select(*[exprs.get(c, F.col(c)) for c in cols])
 
 
 def synth_order_reviews(reviews: DataFrame, order_map: DataFrame, seed: int) -> DataFrame:
@@ -136,13 +189,16 @@ def synth_customers(customers: DataFrame, order_map: DataFrame, seed: int) -> Da
     return joined.select(*[exprs.get(c, F.col(c)) for c in cols])
 
 
-def generate(sources: dict[str, DataFrame], replicas: int, seed: int, max_weeks: int) -> dict[str, DataFrame]:
+def generate(sources: dict[str, DataFrame], replicas: int, seed: int) -> dict[str, DataFrame]:
     """sources : DataFrames bronze Olist (colonnes texte). Retourne les tables synthétiques."""
-    order_map = build_order_map(sources["olist_orders"], replicas, seed, max_weeks).cache()
+    templates = valid_template_orders(
+        sources["olist_orders"], sources["olist_order_items"], sources["olist_order_payments"])
+    order_map = build_order_map(templates, replicas, seed).cache()
+    items = synth_order_items(sources["olist_order_items"], order_map).cache()
     return {
-        "olist_orders": synth_orders(sources["olist_orders"], order_map),
-        "olist_order_items": synth_order_items(sources["olist_order_items"], order_map),
-        "olist_order_payments": synth_order_payments(sources["olist_order_payments"], order_map),
+        "olist_orders": synth_orders(templates, order_map),
+        "olist_order_items": items,
+        "olist_order_payments": synth_order_payments(sources["olist_order_payments"], items, order_map),
         "olist_order_reviews": synth_order_reviews(sources["olist_order_reviews"], order_map, seed),
         "olist_customers": synth_customers(sources["olist_customers"], order_map, seed),
     }
@@ -171,11 +227,15 @@ def write_text_file(spark: SparkSession, path: str, content: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Historique synthétique calé sur Olist -> HDFS bronze/synth")
     parser.add_argument("--date", default=dt.date.today().isoformat(), help="date d'ingestion AAAA-MM-JJ")
-    parser.add_argument("--replicas", type=int, default=8, help="copies par commande Olist (8 -> ~4,1 M lignes)")
+    parser.add_argument("--replicas", type=int, default=8,
+                        help="copies par commande Olist, une par année de décalage (8 -> ~4 M lignes)")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--out-base", default=DEFAULT_OUT_BASE)
     args = parser.parse_args()
-    max_weeks = max_weeks_for(args.date)
+    max_years = max_years_for(args.date)
+    if not 1 <= args.replicas <= max_years:
+        parser.error(f"--replicas doit être entre 1 et {max_years} pour la date {args.date} "
+                     "(la copie n°k est décalée de k années après Olist)")
 
     spark = SparkSession.builder.appName(f"synth-history-{args.date}").getOrCreate()
     spark.conf.set("spark.sql.session.timeZone", "UTC")  # décalages exacts, sans heure d'été
@@ -183,15 +243,15 @@ def main() -> None:
         sources = {t: read_latest_bronze(spark, t) for t in SYNTH_TABLES}
         out_dir = f"{args.out_base.rstrip('/')}/date={args.date}"
         counts = {}
-        for table, df in generate(sources, args.replicas, args.seed, max_weeks).items():
+        for table, df in generate(sources, args.replicas, args.seed).items():
             file_name, _ = OLIST_TABLES[table]
             # Même nom que le fichier Olist : un dossier de fichiers part-*.csv lisible tel quel.
             df.write.mode("overwrite").option("header", True).option("escape", '"').csv(f"{out_dir}/{file_name}")
             counts[file_name] = spark.read.option("header", True).csv(f"{out_dir}/{file_name}").count()
             print(f"[synth] {file_name} : {counts[file_name]:,} lignes", flush=True)
-        manifest = {"source": "synth", "generator": "generate_synth_history.py", "seed": args.seed,
-                    "replicas": args.replicas, "max_weeks": max_weeks, "ingest_date": args.date,
-                    "license": "données générées par le groupe, calées sur Olist (CC BY-NC-SA 4.0)",
+        manifest = {"source": "synth", "origine": "synthetique", "generator": "generate_synth_history.py",
+                    "seed": args.seed, "replicas": args.replicas, "ingest_date": args.date,
+                    "license": "données dérivées d'Olist (CC BY-NC-SA 4.0), générées par le groupe",
                     "rows": counts}
         write_text_file(spark, f"{out_dir}/{MANIFEST_NAME}", json.dumps(manifest, indent=2))
         print(f"[synth] total : {sum(counts.values()):,} lignes dans {out_dir}", flush=True)

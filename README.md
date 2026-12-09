@@ -149,7 +149,7 @@ Cette table est mise à jour à chaque fusion dans `main`.
        --master spark://spark-master:7077 --executor-memory 1g --total-executor-cores 1 \
        /opt/spark-apps/batch/olist_to_bronze.py --date 2026-12-07
      ```
-   - **Historique synthétique** (Olist seul fait 1,55 million de lignes, le sujet en exige 5 millions) : chaque commande Olist est copiée 8 fois avec de nouveaux identifiants, un décalage d'un nombre entier de semaines (heure et jour de semaine conservés) et un prix à ±10 %. Résultat : environ 4,1 millions de lignes dans `/datalake/bronze/synth/date=…/`, puis dans `lakehouse.bronze.synth_*` (5 tables). Total bronze : environ 5,67 millions de lignes. Déterministe (graine 42) et idempotent.
+   - **Historique synthétique** (Olist seul fait 1,55 million de lignes, le sujet en exige 5 millions) : chaque commande Olist valide (au moins un article et un paiement, dates dans l'ordre) est copiée 8 fois ; la copie n°k est décalée de k années en semaines entières (heure et jour de semaine exacts, mois à 3 jours près), avec un prix à ±10 % et des paiements dont le total égale exactement articles + port. Résultat : environ 4,03 millions de lignes dans `/datalake/bronze/synth/date=…/`, puis dans `lakehouse.bronze.synth_*` (5 tables). Total bronze : environ 5,59 millions de lignes. Chaque ligne bronze porte une colonne `origine` (`reel` ou `synthetique`). Déterministe (graine 42) et idempotent.
      ```bash
      docker exec spark-master /opt/spark/bin/spark-submit \
        --master spark://spark-master:7077 --executor-memory 1g --total-executor-cores 1 \
