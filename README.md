@@ -149,7 +149,16 @@ Cette table est mise à jour à chaque fusion dans `main`.
        --master spark://spark-master:7077 --executor-memory 1g --total-executor-cores 1 \
        /opt/spark-apps/batch/olist_to_bronze.py --date 2026-12-07
      ```
-   - *(générateur d'historique synthétique et producteur Kafka : à documenter)*
+   - **Historique synthétique** (Olist seul fait 1,55 million de lignes, le sujet en exige 5 millions) : chaque commande Olist valide (au moins un article et un paiement, dates dans l'ordre) est copiée 8 fois ; la copie n°k est décalée de k années en semaines entières (heure et jour de semaine exacts, mois à 3 jours près), avec un prix à ±10 % et des paiements dont le total égale exactement articles + port. Résultat : environ 4,03 millions de lignes dans `/datalake/bronze/synth/date=…/`, puis dans `lakehouse.bronze.synth_*` (5 tables). Total bronze : environ 5,59 millions de lignes. Chaque ligne bronze porte une colonne `origine` (`reel` ou `synthetique`). Déterministe (graine 42) et idempotent.
+     ```bash
+     docker exec spark-master /opt/spark/bin/spark-submit \
+       --master spark://spark-master:7077 --executor-memory 1g --total-executor-cores 1 \
+       /opt/spark-apps/batch/generate_synth_history.py --date 2026-12-07 --replicas 8
+     docker exec spark-master /opt/spark/bin/spark-submit \
+       --master spark://spark-master:7077 --executor-memory 1g --total-executor-cores 1 \
+       /opt/spark-apps/batch/olist_to_bronze.py --date 2026-12-07 --source synth
+     ```
+   - *(producteur Kafka : à documenter)*
 6. Vérifier : `./verify.sh` puis `make test`
 
 **Chaque membre fait tourner sa propre copie de la plateforme sur sa machine** : les données et les topics créés chez l'un ne sont pas visibles chez les autres. Seul le code est partagé, via GitHub.
@@ -248,4 +257,4 @@ Airflow + PostgreSQL, MongoDB + Metabase, `verify.sh`, hébergement, HTTPS et s�
 ## Sources et licences
 
 - **Brazilian E-Commerce Public Dataset by Olist** (Kaggle) : licence CC BY-NC-SA 4.0, à confirmer sur la page du jeu de données.
-- **Générateurs Python** (historique synthétique, clics, paniers, commandes) : code du groupe.
+- **Générateurs** (historique synthétique `spark/batch/generate_synth_history.py`, calé sur Olist ; clics, paniers, commandes) : code du groupe. Les données synthétiques dérivent d'Olist et restent soumises à sa licence CC BY-NC-SA 4.0.

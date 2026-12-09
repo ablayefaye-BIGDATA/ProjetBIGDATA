@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_clean_header_removes_bom_and_carriage_return():
-    assert bronze.clean_header("﻿product_category_name") == "product_category_name"
+    assert bronze.clean_header("\ufeffproduct_category_name") == "product_category_name"
     assert bronze.clean_header("review_answer_timestamp\r") == "review_answer_timestamp"
 
 
@@ -46,13 +46,31 @@ def test_raw_read_keeps_text_multiline_bom_and_crlf(spark, tmp_path):
     assert dict(reviews.dtypes)["review_score"] == "string"  # aucun typage en bronze
     assert dict(reviews.dtypes)["_ingest_date"] == "date"
     assert str(rows["r2"]._ingest_date) == "2026-12-07"
+    assert rows["r2"].origine == "reel"
 
     translation = bronze.prepare_bronze(spark, "product_category_translation", str(raw_dir), "2026-12-07")
     assert translation.columns[:2] == ["product_category_name", "product_category_name_english"]
     assert translation.first().product_category_name_english == "health_beauty"
 
 
+def test_synthetic_rows_are_tagged(spark, tmp_path):
+    raw_dir = tmp_path / "date=2026-12-07"
+    raw_dir.mkdir()
+    (raw_dir / "olist_sellers_dataset.csv").write_text(
+        "seller_id,seller_zip_code_prefix,seller_city,seller_state\ns1,01000,sao paulo,SP\n", encoding="utf-8")
+    df = bronze.prepare_bronze(spark, "olist_sellers", str(raw_dir), "2026-12-07", "synthetique")
+    assert df.columns[-4:] == list(bronze.METADATA_COLUMNS)  # même ordre que la table
+    assert df.first().origine == "synthetique"
+
+
+def test_schema_evolution_adds_only_missing_columns():
+    old_table = ["seller_id", "_ingest_date", "_source_file", "_ingested_at"]
+    assert bronze.missing_metadata_columns(old_table) == ["origine"]
+    assert bronze.missing_metadata_columns(old_table + ["origine"]) == []
+
+
 def test_sql_ddl_file_matches_the_job():
     ddl_file = (ROOT / "sql/ddl/01_bronze_olist.sql").read_text(encoding="utf-8")
-    for table in bronze.OLIST_TABLES:
-        assert bronze.bronze_ddl(table) in ddl_file
+    for source in bronze.SOURCES.values():
+        for spec, table in source.items():
+            assert bronze.bronze_ddl(spec, table=table) in ddl_file
