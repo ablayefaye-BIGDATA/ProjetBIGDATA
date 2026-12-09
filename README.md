@@ -102,7 +102,7 @@ Orchestration : Airflow (batch quotidien + supervision du streaming)
 | Catalogue Iceberg (Hadoop) | 🔄 En cours | `infra/spark/spark-defaults.conf`, catalogue nommé `lakehouse` |
 | Airflow + PostgreSQL | ⬜ À faire | Ablaye |
 | MongoDB + Metabase | ⬜ À faire | Ablaye (infra), Mouhamed (données et dashboard) |
-| Ingestion batch, jobs PySpark, schéma en étoile | ⬜ À faire | Omar |
+| Ingestion batch, jobs PySpark, schéma en étoile | 🔄 En cours | Omar : bronze (Olist + historique synthétique, 5,59 M lignes) et silver faits ; gold et schéma en étoile à faire |
 | Producteur Kafka, streaming, restitution | ⬜ À faire | Mouhamed |
 | `verify.sh`, hébergement, HTTPS | ⬜ À faire | Ablaye (squelette de `verify.sh` déjà présent) |
 
@@ -159,6 +159,10 @@ Cette table est mise à jour à chaque fusion dans `main`.
        /opt/spark-apps/batch/olist_to_bronze.py --date 2026-12-07 --source synth
      ```
    - *(producteur Kafka : à documenter)*
+   - **Bronze → silver** (nettoyage, typage, pseudonymisation des clients, quarantaine) : nécessite `PSEUDONYMIZATION_SALT` dans `.env` (transmis au conteneur `spark-master`, à recréer avec `docker compose up -d spark-master` après modification). Les lignes rejetées vont dans `lakehouse.silver.quarantaine` avec leur motif. Environ 8 minutes sur le profil léger.
+     ```bash
+     docker exec spark-master /opt/spark/bin/spark-submit        --master spark://spark-master:7077 --driver-memory 512m --executor-memory 1g --total-executor-cores 1        /opt/spark-apps/batch/bronze_to_silver.py --date 2026-12-07
+     ```
 6. Vérifier : `./verify.sh` puis `make test`
 
 **Chaque membre fait tourner sa propre copie de la plateforme sur sa machine** : les données et les topics créés chez l'un ne sont pas visibles chez les autres. Seul le code est partagé, via GitHub.

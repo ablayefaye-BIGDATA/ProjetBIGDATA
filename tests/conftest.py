@@ -25,6 +25,8 @@ def spark():
         .config("spark.sql.shuffle.partitions", "1")
         .config("spark.ui.enabled", "false")
         .config("spark.sql.session.timeZone", "UTC")
+        # Comme dans les jobs (et par défaut en Spark 3.5) : valeur illisible -> NULL.
+        .config("spark.sql.ansi.enabled", "false")
         .getOrCreate()
     )
     yield session

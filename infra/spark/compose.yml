@@ -9,6 +9,8 @@ services:
     environment:
       SPARK_MASTER_HOST: spark-master
       SPARK_DAEMON_MEMORY: 512m
+      # Sel de pseudonymisation des identifiants clients (bronze -> silver), lu par le driver.
+      PSEUDONYMIZATION_SALT: ${PSEUDONYMIZATION_SALT}
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
