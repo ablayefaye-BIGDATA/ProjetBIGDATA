@@ -73,7 +73,8 @@ SYNTH_TABLES = ("olist_orders", "olist_order_items", "olist_order_payments",
 # Source -> {spécification de fichier (clé de OLIST_TABLES) : nom de la table bronze}.
 SOURCES: dict[str, dict[str, str]] = {
     "olist": {spec: spec for spec in OLIST_TABLES},
-    "synth": {spec: "synth_" + spec.removeprefix("olist_") for spec in SYNTH_TABLES},
+    # Python 3.8 dans l'image Spark : pas de str.removeprefix.
+    "synth": {spec: "synth_" + spec[len("olist_"):] for spec in SYNTH_TABLES},
 }
 
 # Valeur de la colonne origine selon la source (fiche de cadrage : traçabilité réel / synthétique).
