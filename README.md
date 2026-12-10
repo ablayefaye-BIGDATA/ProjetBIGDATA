@@ -102,7 +102,7 @@ Orchestration : Airflow (batch quotidien + supervision du streaming)
 | Catalogue Iceberg (Hadoop) | 🔄 En cours | `infra/spark/spark-defaults.conf`, catalogue nommé `lakehouse` |
 | Airflow + PostgreSQL | ✅ Fait (infra) | Ablaye : `hello_datapulse` seulement ; DAG `datapulse_daily` à faire |
 | MongoDB + Metabase | ✅ Infra + dashboard | Ablaye : dashboard 8 cartes, correcteur lecture seule ; Mouhamed : données serving à alimenter |
-| Ingestion batch, jobs PySpark, schéma en étoile | 🔄 En cours | Omar : bronze, silver et gold (schéma en étoile, indicateurs 6 à 9, références 4 et 5, time travel) faits ; requêtes SQL et MapReduce à faire |
+| Ingestion batch, jobs PySpark, schéma en étoile | 🔄 En cours | Omar : bronze, silver et gold (schéma en étoile, indicateurs 6 à 9, références 4 et 5, time travel) faits ; 7 requêtes SQL commentées faites ; MapReduce à faire |
 | Producteur Kafka, streaming, restitution | 🔄 Partiel | Ablaye : intégration producer + topic 3 partitions + verify (code producer : Mouhamed) ; Mouhamed : streaming et restitution |
 | `verify.sh`, hébergement, HTTPS | 🔄 Partiel | Ablaye : `verify.sh` et proxy local Caddy ; HTTPS/domaine de production à faire |
 
@@ -179,6 +179,7 @@ Cette table est mise à jour à chaque fusion dans `main`.
        /opt/spark-apps/batch/silver_to_gold.py
      ```
    - **Démonstration du time travel** (mise à jour erronée simulée, lecture `VERSION AS OF` / `TIMESTAMP AS OF`, retour arrière) : même commande avec `/opt/spark-apps/batch/demo_time_travel.py`.
+   - **Requêtes analytiques** (7 requêtes Spark SQL commentées sur le schéma en étoile, `sql/analyses/requetes_gold.sql`) : même commande avec `/opt/spark-apps/batch/run_sql.py /opt/sql/analyses/requetes_gold.sql` (le dossier `sql/` est monté sur `/opt/sql` ; recréer `spark-master` une fois avec `docker compose up -d spark-master`).
 6. Vérifier : `./verify.sh` puis `make test` (ou `make test-docker` si Python 3.11 + Java 17 ne sont pas installés localement)
 
 **Chaque membre fait tourner sa propre copie de la plateforme sur sa machine** : les données et les topics créés chez l'un ne sont pas visibles chez les autres. Seul le code est partagé, via GitHub.

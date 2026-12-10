@@ -15,6 +15,7 @@ services:
       - "127.0.0.1:8080:8080"
     volumes:
       - ../../spark:/opt/spark-apps
+      - ../../sql:/opt/sql:ro  # requêtes analytiques et DDL, exécutés par spark/batch/run_sql.py
       - ./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
 
   spark-worker:
