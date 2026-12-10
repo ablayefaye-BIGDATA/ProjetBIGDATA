@@ -181,6 +181,7 @@ Cette table est mise à jour à chaque fusion dans `main`.
    - **Démonstration du time travel** (mise à jour erronée simulée, lecture `VERSION AS OF` / `TIMESTAMP AS OF`, retour arrière) : même commande avec `/opt/spark-apps/batch/demo_time_travel.py`.
    - **Requêtes analytiques** (7 requêtes Spark SQL commentées sur le schéma en étoile, `sql/analyses/requetes_gold.sql`) : même commande avec `/opt/spark-apps/batch/run_sql.py /opt/sql/analyses/requetes_gold.sql` (le dossier `sql/` est monté sur `/opt/sql` ; recréer `spark-master` une fois avec `docker compose up -d spark-master`).
    - **Comparaison MapReduce / Spark** (indicateur 6 calculé par 2 jobs Hadoop Streaming puis par Spark, résultats vérifiés identiques) : `bash mapreduce/run_comparison.sh 2026-12-07`. Résultats et analyse dans [`mapreduce/README.md`](mapreduce/README.md).
+   - **Contrôles qualité** (unicité des clés, colonnes obligatoires non nulles, fraîcheur, intégrité, quarantaine ; résultats dans `lakehouse.audit.controles_qualite`, code de sortie 1 en cas d'échec) : même commande `spark-submit` avec `/opt/spark-apps/batch/quality_checks.py --date 2026-12-07`. Enchaînement et commandes du DAG quotidien : [`spark/batch/README.md`](spark/batch/README.md).
 6. Vérifier : `./verify.sh` puis `make test` (ou `make test-docker` si Python 3.11 + Java 17 ne sont pas installés localement)
 
 **Chaque membre fait tourner sa propre copie de la plateforme sur sa machine** : les données et les topics créés chez l'un ne sont pas visibles chez les autres. Seul le code est partagé, via GitHub.
