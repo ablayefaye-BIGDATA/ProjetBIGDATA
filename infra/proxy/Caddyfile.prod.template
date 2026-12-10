@@ -1,0 +1,59 @@
+{
+    email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+    encode zstd gzip
+
+    handle /dashboard-live* {
+        header Content-Security-Policy "frame-ancestors 'self'"
+        root * /srv
+        rewrite * /live.html
+        file_server
+    }
+
+    handle {
+        header Content-Security-Policy "frame-ancestors 'self'"
+        header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        reverse_proxy metabase:3000 {
+            header_down -X-Frame-Options
+            header_down -Strict-Transport-Security
+            header_down -Content-Security-Policy
+        }
+    }
+}
+
+airflow.{$DOMAIN} {
+    encode zstd gzip
+    header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    reverse_proxy airflow-webserver:8080
+}
+
+kafka.{$DOMAIN} {
+    encode zstd gzip
+    header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    basic_auth {
+        admin __ADMIN_HASH__
+    }
+    reverse_proxy kafdrop:9000
+}
+
+spark.{$DOMAIN} {
+    encode zstd gzip
+    header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    basic_auth {
+        admin __ADMIN_HASH__
+        correcteur __CORRECTEUR_HASH__
+    }
+    reverse_proxy spark-master:8080
+}
+
+hdfs.{$DOMAIN} {
+    encode zstd gzip
+    header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    basic_auth {
+        admin __ADMIN_HASH__
+        correcteur __CORRECTEUR_HASH__
+    }
+    reverse_proxy namenode:9870
+}

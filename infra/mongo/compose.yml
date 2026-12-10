@@ -8,10 +8,39 @@ services:
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          mongosh --quiet --host 127.0.0.1
+          --username "$$MONGO_INITDB_ROOT_USERNAME"
+          --password "$$MONGO_INITDB_ROOT_PASSWORD"
+          --authenticationDatabase admin
+          --eval 'quit(db.adminCommand({ping: 1}).ok ? 0 : 1)'
+      interval: 5s
+      timeout: 5s
+      retries: 20
     ports:
       - "127.0.0.1:27017:27017"
     volumes:
       - mongo_data:/data/db
+
+  mongo-init:
+    image: mongo:7.0
+    container_name: mongo-init
+    restart: "no"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD}
+      MONGO_CORRECTEUR_USER: ${MONGO_CORRECTEUR_USER:-correcteur}
+      MONGO_CORRECTEUR_PASSWORD: ${MONGO_CORRECTEUR_PASSWORD}
+      MONGO_CORRECTEUR_DB: ${MONGO_CORRECTEUR_DB:-datapulse}
+    volumes:
+      - ./init:/init:ro
+    entrypoint: ["/bin/sh", "/init/create_correcteur.sh"]
 
 volumes:
   mongo_data:

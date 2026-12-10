@@ -9,6 +9,7 @@ services:
     environment:
       SPARK_MASTER_HOST: spark-master
       SPARK_DAEMON_MEMORY: 512m
+      HADOOP_USER_NAME: spark
       # Sel de pseudonymisation des identifiants clients (bronze -> silver), lu par le driver.
       PSEUDONYMIZATION_SALT: ${PSEUDONYMIZATION_SALT}
     ports:
@@ -29,6 +30,7 @@ services:
       SPARK_WORKER_MEMORY: 2g
       SPARK_WORKER_CORES: 2
       SPARK_DAEMON_MEMORY: 256m
+      HADOOP_USER_NAME: spark
     depends_on:
       - spark-master
     volumes:

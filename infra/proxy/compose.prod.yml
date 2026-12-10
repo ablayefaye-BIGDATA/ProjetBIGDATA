@@ -1,0 +1,9 @@
+services:
+  proxy:
+    environment:
+      CADDY_MODE: prod
+      DOMAIN: ${DOMAIN:?Definir DOMAIN dans .env}
+      ACME_EMAIL: ${ACME_EMAIL:?Definir ACME_EMAIL dans .env}
+    ports:
+      - "80:80"
+      - "443:443"
