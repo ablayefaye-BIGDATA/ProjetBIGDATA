@@ -1,0 +1,3 @@
+# Scripts shell toujours en fin de ligne Unix (LF), même extraits sous Windows : sinon bash
+# échoue sur les retours chariot ().
+*.sh text eol=lf
