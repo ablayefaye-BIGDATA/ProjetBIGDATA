@@ -47,6 +47,7 @@ UNIQUE_KEYS = {
     "gold.ind_ca_mensuel_categorie": ["annee_mois", "categorie"],
     "gold.ref_indice_horaire": ["jour_semaine", "heure"],
     "gold.ref_part_categorie": ["categorie"],
+    "gold.serving_indicateurs_batch": ["indicateur_id", "periode", "categorie"],
 }
 REQUIRED_COLUMNS = {
     "silver.customers": ["customer_id_hash", "state", "origine"],
@@ -59,6 +60,7 @@ REQUIRED_COLUMNS = {
     "gold.ind_ca_mensuel_categorie": ["annee_mois", "categorie", "ca"],
     "gold.ref_indice_horaire": ["jour_semaine", "heure", "indice_heure"],
     "gold.ref_part_categorie": ["categorie", "part_ca"],
+    "gold.serving_indicateurs_batch": ["indicateur_id", "nom", "valeur", "periode", "updated_at", "type"],
 }
 # (table, colonne, table de référence, colonne de référence)
 REFERENCES = [
@@ -69,7 +71,7 @@ REFERENCES = [
     ("silver.orders", "customer_id_hash", "silver.customers", "customer_id_hash"),
 ]
 FRESH_GOLD_TABLES = ["gold.fait_ventes", "gold.ind_ca_mensuel_categorie", "gold.ref_indice_horaire",
-                     "gold.ref_part_categorie"]
+                     "gold.ref_part_categorie", "gold.serving_indicateurs_batch"]
 RESULT_COLUMNS = [("controle", "STRING"), ("table_controlee", "STRING"), ("detail", "STRING"),
                   ("valeur", "DOUBLE"), ("seuil", "DOUBLE"), ("statut", "STRING"),
                   ("_run_date", "DATE"), ("_checked_at", "TIMESTAMP")]

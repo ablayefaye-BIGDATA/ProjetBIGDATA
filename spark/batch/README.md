@@ -16,9 +16,9 @@ telecharger_olist -> olist_vers_bronze -> bronze_vers_silver -> silver_vers_gold
 | 1 | `telecharger_olist` | `airflow-scheduler` | `python /opt/airflow/ingestion/olist/download_olist.py --date {{ ds }}` | 3 s si les fichiers sont déjà en cache, sinon selon le réseau (téléchargement Kaggle) | dépôt HDFS `bronze/olist/date=…` remplacé ; rien n'est réécrit si le manifeste est identique |
 | 2 | `olist_vers_bronze` | `spark-master` | `spark-submit … olist_to_bronze.py --date {{ ds }} --source olist` | 37 s | partition `_ingest_date` remplacée (`overwritePartitions`) |
 | 3 | `bronze_vers_silver` | `spark-master` | `spark-submit … bronze_to_silver.py --date {{ ds }}` | 6 à 8 min | tables silver remplacées ; quarantaine remplacée pour `_run_date` |
-| 4 | `silver_vers_gold` | `spark-master` | `spark-submit … silver_to_gold.py --date {{ ds }}` | 2 min 24 | tables gold remplacées (un instantané Iceberg par exécution) |
-| 5 | `controles_qualite` | `spark-master` | `spark-submit … quality_checks.py --date {{ ds }}` | 1 min 33 (80 contrôles) | résultats remplacés pour `_run_date` |
-| 6 | restitution | – | chargement gold -> MongoDB `datapulse.indicateurs` (serving) | – | – |
+| 4 | `silver_vers_gold` | `spark-master` | `spark-submit … silver_to_gold.py --date {{ ds }}` | 2 min 06 à 2 min 24 | tables gold remplacées (un instantané Iceberg par exécution) |
+| 5 | `controles_qualite` | `spark-master` | `spark-submit … quality_checks.py --date {{ ds }}` | 1 min 33 (89 contrôles) | résultats remplacés pour `_run_date` |
+| 6 | restitution | – | chargement de `gold.serving_indicateurs_batch` -> MongoDB `datapulse.indicateurs` (voir ci-dessous) | – | documents batch remplacés |
 
 \* Profil léger, 1 cœur Spark, bronze de 5,59 millions de lignes. Préfixe `spark-submit` commun :
 
@@ -36,6 +36,25 @@ spark-submit … olist_to_bronze.py --date 2026-12-07 --source synth
 
 `bronze_to_silver` lit la dernière partition `synth` disponible (≤ date d'exécution) : il n'est
 pas nécessaire de régénérer le synthétique chaque jour.
+
+## Restitution des cartes batch (tâche 6)
+
+`silver_to_gold.py` écrit **`lakehouse.gold.serving_indicateurs_batch`**, déjà au format des
+documents de `datapulse.indicateurs` (contrat serving de `GRADING.md`) : 44 lignes, soit 20 pour
+`ca_par_categorie` (CA historique des 20 premières catégories) et 24 pour `commandes_par_heure`
+(`periode` = `00h` … `23h`, la carte triant sur ce champ). Le chargeur MongoDB n'a qu'à copier
+les lignes, sans `_processed_at` :
+
+```python
+rows = [r.asDict() for r in spark.table("lakehouse.gold.serving_indicateurs_batch").drop("_processed_at").collect()]
+collection.delete_many({"indicateur_id": {"$in": ["ca_par_categorie", "commandes_par_heure"]}})
+collection.insert_many(rows)  # remplacer, pas ajouter : sinon les cartes mélangeraient plusieurs jours
+```
+
+`updated_at` et `window_end` sont des **chaînes ISO UTC** (`2026-12-10T13:33:21Z`), comme dans le
+contrat. Le streaming doit garder ce même type : dans MongoDB, une date BSON est toujours triée
+avant une chaîne, et `verify.sh` (tri sur `updated_at` décroissant) prendrait alors un document
+batch de la veille pour le plus récent, ce qui donnerait `SERVING_FRESH=false`.
 
 ## Codes de sortie, reprises et alertes
 

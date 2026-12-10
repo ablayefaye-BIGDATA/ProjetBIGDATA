@@ -1,6 +1,7 @@
 """Tests des transformations silver -> gold (schéma en étoile, indicateurs 6 à 9,
 références historiques des indicateurs croisés 4 et 5)."""
 
+import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -134,3 +135,19 @@ def test_gold_has_no_personal_data_and_matches_ddl():
     ddl_file = (ROOT / "sql/ddl/03_gold.sql").read_text(encoding="utf-8")
     for table in gold.GOLD_TABLES:
         assert gold.gold_ddl(table) in ddl_file
+
+
+def test_serving_documents_follow_dashboard_contract(silver):
+    """Format attendu par les cartes Metabase ca_par_categorie et commandes_par_heure."""
+    rows = gold.serving_indicateurs_batch(silver["fact"], silver["dim_produit"]).collect()
+    by_category = sorted((r for r in rows if r.indicateur_id == "ca_par_categorie"), key=lambda r: r.rang)
+    assert [(r.rang, r.categorie, r.category, r.valeur) for r in by_category] == [
+        (1, "health_beauty", "health_beauty", 132.0), (2, "toys", "toys", 88.0)]  # o3 annulée exclue
+    assert {r.periode for r in by_category} == {"2017-10/2017-11"}
+    by_hour = sorted((r for r in rows if r.indicateur_id == "commandes_par_heure"), key=lambda r: r.periode)
+    assert [(r.periode, r.valeur, r.categorie) for r in by_hour] == [("10h", 1.0, None), ("15h", 1.0, None),
+                                                                     ("20h", 1.0, None)]
+    for r in rows:
+        assert (r.type, r.source, r.window_end) == ("batch", "lakehouse.gold.fait_ventes", "2017-11-05T20:00:00Z")
+        # Chaîne ISO UTC, comme le streaming (une date BSON serait triée avant toute chaîne).
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", r.updated_at)

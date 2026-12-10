@@ -156,3 +156,24 @@ CREATE TABLE IF NOT EXISTS lakehouse.gold.ref_part_categorie (
 )
 USING iceberg
 TBLPROPERTIES ('format-version'='2', 'write.format.default'='parquet');
+
+-- Restitution des 2 cartes batch du tableau de bord (ca_par_categorie : 20 lignes,
+-- commandes_par_heure : 24 lignes), au format des documents MongoDB datapulse.indicateurs.
+CREATE TABLE IF NOT EXISTS lakehouse.gold.serving_indicateurs_batch (
+  indicateur_id STRING,
+  nom STRING,
+  valeur DOUBLE,
+  unite STRING,
+  type STRING,
+  categorie STRING,
+  category STRING,
+  periode STRING,
+  rang INT,
+  window_end STRING,
+  updated_at STRING,
+  source STRING,
+  origine STRING,
+  _processed_at TIMESTAMP
+)
+USING iceberg
+TBLPROPERTIES ('format-version'='2', 'write.format.default'='parquet');

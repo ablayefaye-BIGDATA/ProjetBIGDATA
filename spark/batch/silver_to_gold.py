@@ -17,6 +17,9 @@ Références historiques des indicateurs croisés (n° 4 et 5), sur les seules l
   - ref_indice_horaire   : indice du CA par jour de semaine et heure (1 = heure moyenne) ;
   - ref_part_categorie   : part de chaque catégorie dans les commandes et dans le CA.
 
+Restitution (cartes batch du tableau de bord, format MongoDB datapulse.indicateurs) :
+  - serving_indicateurs_batch : ca_par_categorie (20 lignes) et commandes_par_heure (24 lignes).
+
 Une vente compte dans les indicateurs si la commande n'est ni annulée ni indisponible.
 Chaque exécution remplace toutes les tables gold (un nouvel instantané Iceberg par table,
 les précédents restent lisibles par time travel).
@@ -92,8 +95,17 @@ GOLD_TABLES = {
                             ("indice_heure", "DOUBLE")], None),
     "ref_part_categorie": ([("categorie", "STRING"), ("nb_commandes", "BIGINT"), ("nb_articles", "BIGINT"),
                             ("ca", "DECIMAL(18,2)"), ("part_commandes", "DOUBLE"), ("part_ca", "DOUBLE")], None),
+    # Cartes batch du tableau de bord, déjà au format des documents MongoDB datapulse.indicateurs
+    # (contrat serving de GRADING.md) : le chargeur copie les lignes telles quelles.
+    "serving_indicateurs_batch": ([("indicateur_id", "STRING"), ("nom", "STRING"), ("valeur", "DOUBLE"),
+                                   ("unite", "STRING"), ("type", "STRING"), ("categorie", "STRING"),
+                                   ("category", "STRING"), ("periode", "STRING"), ("rang", "INT"),
+                                   ("window_end", "STRING"), ("updated_at", "STRING"), ("source", "STRING"),
+                                   ("origine", "STRING")], None),
 }
 META_COLUMNS = [("_processed_at", "TIMESTAMP")]
+SERVING_TOP_CATEGORIES = 20
+ISO_UTC = "yyyy-MM-dd'T'HH:mm:ss'Z'"  # même forme que les documents du streaming (chaîne ISO UTC)
 
 
 def gold_ddl(table: str, catalog: str = CATALOG) -> str:
@@ -307,6 +319,45 @@ def ref_part_categorie(fact: DataFrame, dim_produit: DataFrame) -> DataFrame:
     return conform(df, "ref_part_categorie")
 
 
+# --------------------------------------------------------------------------- restitution des cartes batch
+
+def serving_indicateurs_batch(fact: DataFrame, dim_produit: DataFrame) -> DataFrame:
+    """Documents des 2 cartes batch du tableau de bord (contrat serving de GRADING.md) :
+      - ca_par_categorie    : 20 lignes, CA historique des 20 premières catégories (tri par valeur) ;
+      - commandes_par_heure : 24 lignes, nombre de commandes passées à chaque heure de la journée,
+                              periode = « 00h » ... « 23h » (la carte trie sur periode).
+    Historique complet (réel + synthétique), ventes uniquement (commandes ni annulées ni
+    indisponibles). updated_at et window_end sont des chaînes ISO UTC comme celles du streaming :
+    dans MongoDB, une vraie date serait toujours triée avant une chaîne, et verify.sh prendrait
+    alors ces documents quotidiens pour les plus récents."""
+    sold = _sold_with_category(fact, dim_produit)
+    bounds = sold.agg(F.min("annee_mois").alias("debut"), F.max("annee_mois").alias("fin"),
+                      F.date_format(F.max("purchase_ts"), ISO_UTC).alias("window_end"))
+    by_category = sold.groupBy("categorie").agg(F.sum("montant").alias("ca"))
+    top = (by_category
+           .withColumn("rang", F.row_number().over(Window.orderBy(F.desc("ca"), "categorie")))
+           .where(F.col("rang") <= SERVING_TOP_CATEGORIES)
+           .crossJoin(bounds)
+           .select(F.lit("ca_par_categorie").alias("indicateur_id"), F.lit("CA par categorie").alias("nom"),
+                   F.col("ca").cast("double").alias("valeur"), F.lit("R$").alias("unite"),
+                   "categorie", F.col("categorie").alias("category"),
+                   F.concat_ws("/", "debut", "fin").alias("periode"), "rang", "window_end"))
+    by_hour = (_orders_of(fact).where(F.col("est_vendue"))
+               .groupBy(F.hour("purchase_ts").alias("heure")).agg(F.count(F.lit(1)).alias("nb_commandes")))
+    hours = (by_hour.crossJoin(bounds)
+             .select(F.lit("commandes_par_heure").alias("indicateur_id"), F.lit("Commandes par heure").alias("nom"),
+                     F.col("nb_commandes").cast("double").alias("valeur"), F.lit("commandes").alias("unite"),
+                     F.lit(None).cast("string").alias("categorie"), F.lit(None).cast("string").alias("category"),
+                     F.format_string("%02dh", "heure").alias("periode"), (F.col("heure") + 1).alias("rang"),
+                     "window_end"))
+    df = (top.unionByName(hours)
+          .withColumn("type", F.lit("batch"))
+          .withColumn("updated_at", F.date_format(F.current_timestamp(), ISO_UTC))
+          .withColumn("source", F.lit("lakehouse.gold.fait_ventes"))
+          .withColumn("origine", F.lit("reel+synthetique")))
+    return conform(df, "serving_indicateurs_batch")
+
+
 # --------------------------------------------------------------------------- exécution
 
 def write_gold(spark: SparkSession, table: str, df: DataFrame, catalog: str = CATALOG) -> DataFrame:
@@ -337,6 +388,7 @@ def run(spark: SparkSession, catalog: str = CATALOG) -> None:
     write_gold(spark, "ind_delai_livraison", ind_delai_livraison(fact), catalog)
     write_gold(spark, "ref_indice_horaire", ref_indice_horaire(fact), catalog)
     write_gold(spark, "ref_part_categorie", ref_part_categorie(fact, dim_produit), catalog)
+    write_gold(spark, "serving_indicateurs_batch", serving_indicateurs_batch(fact, dim_produit), catalog)
     fact.unpersist()
 
     orphans = fact.join(dim_temps, "temps_key", "left_anti").count()
