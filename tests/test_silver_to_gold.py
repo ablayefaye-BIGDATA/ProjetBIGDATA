@@ -22,8 +22,8 @@ def frame(spark, schema, rows, timestamps=(), dates=()):
     return df
 
 
-@pytest.fixture(scope="module")
-def silver(spark):
+def build_gold_inputs(spark):
+    """Petit jeu silver -> faits et dimensions gold (réutilisé par test_run_sql.py)."""
     orders = frame(spark, "order_id string, customer_id_hash string, order_status string, purchase_ts string, "
                           "delivered_customer_ts string, estimated_delivery_date string, origine string", [
         ("o1", "h1", "delivered", "2017-10-02 10:30:00", "2017-10-10 10:30:00", "2017-10-09", "reel"),  # lundi, en retard
@@ -56,6 +56,11 @@ def silver(spark):
     dim_produit = gold.build_dim_produit(products).cache()
     return {"orders": orders, "fact": fact, "dim_produit": dim_produit,
             "dim_geographie": gold.build_dim_geographie(spark)}
+
+
+@pytest.fixture(scope="module")
+def silver(spark):
+    return build_gold_inputs(spark)
 
 
 def test_fact_measures_and_order_attributes(silver):
