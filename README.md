@@ -102,7 +102,7 @@ Orchestration : Airflow (batch quotidien + supervision du streaming)
 | Catalogue Iceberg (Hadoop) | 🔄 En cours | `infra/spark/spark-defaults.conf`, catalogue nommé `lakehouse` |
 | Airflow + PostgreSQL | ✅ Fait (infra) | Ablaye : `hello_datapulse` seulement ; DAG `datapulse_daily` à faire |
 | MongoDB + Metabase | ✅ Infra + dashboard | Ablaye : dashboard 8 cartes, correcteur lecture seule ; Mouhamed : données serving à alimenter |
-| Ingestion batch, jobs PySpark, schéma en étoile | 🔄 En cours | Omar : bronze (Olist + historique synthétique, 5,59 M lignes) et silver faits ; gold et schéma en étoile à faire |
+| Ingestion batch, jobs PySpark, schéma en étoile | 🔄 En cours | Omar : bronze, silver et gold (schéma en étoile, indicateurs 6 à 9, références 4 et 5, time travel) faits ; requêtes SQL et MapReduce à faire |
 | Producteur Kafka, streaming, restitution | 🔄 Partiel | Ablaye : intégration producer + topic 3 partitions + verify (code producer : Mouhamed) ; Mouhamed : streaming et restitution |
 | `verify.sh`, hébergement, HTTPS | 🔄 Partiel | Ablaye : `verify.sh` et proxy local Caddy ; HTTPS/domaine de production à faire |
 
@@ -168,8 +168,17 @@ Cette table est mise à jour à chaque fusion dans `main`.
      Le message est du JSON sans PII lisible dans `verify.sh` (`session_id` et `customer_id` masqués en `[REDACTED]`).
    - **Bronze → silver** (nettoyage, typage, pseudonymisation des clients, quarantaine) : nécessite `PSEUDONYMIZATION_SALT` dans `.env` (transmis au conteneur `spark-master`, à recréer avec `docker compose up -d spark-master` après modification). Les lignes rejetées vont dans `lakehouse.silver.quarantaine` avec leur motif. Environ 8 minutes sur le profil léger.
      ```bash
-     docker exec spark-master /opt/spark/bin/spark-submit        --master spark://spark-master:7077 --driver-memory 512m --executor-memory 1g --total-executor-cores 1        /opt/spark-apps/batch/bronze_to_silver.py --date 2026-12-07
+     docker exec spark-master /opt/spark/bin/spark-submit \
+       --master spark://spark-master:7077 --driver-memory 512m --executor-memory 1g --total-executor-cores 1 \
+       /opt/spark-apps/batch/bronze_to_silver.py --date 2026-12-07
      ```
+   - **Silver → gold** (schéma en étoile `fait_ventes` + `dim_temps`, `dim_produit`, `dim_geographie`, `dim_vendeur` ; indicateurs 6 à 9 `ind_*` ; références des indicateurs croisés 4 et 5 `ref_*`, calculées sur les seules données réelles). Aucune donnée personnelle en gold.
+     ```bash
+     docker exec spark-master /opt/spark/bin/spark-submit \
+       --master spark://spark-master:7077 --driver-memory 512m --executor-memory 1g --total-executor-cores 1 \
+       /opt/spark-apps/batch/silver_to_gold.py
+     ```
+   - **Démonstration du time travel** (mise à jour erronée simulée, lecture `VERSION AS OF` / `TIMESTAMP AS OF`, retour arrière) : même commande avec `/opt/spark-apps/batch/demo_time_travel.py`.
 6. Vérifier : `./verify.sh` puis `make test` (ou `make test-docker` si Python 3.11 + Java 17 ne sont pas installés localement)
 
 **Chaque membre fait tourner sa propre copie de la plateforme sur sa machine** : les données et les topics créés chez l'un ne sont pas visibles chez les autres. Seul le code est partagé, via GitHub.
