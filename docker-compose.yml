@@ -7,3 +7,5 @@ include:
   - infra/airflow/compose.yml
   - infra/mongo/compose.yml
   - infra/metabase/compose.yml
+  - infra/ingestion/compose.yml
+  - infra/proxy/compose.yml

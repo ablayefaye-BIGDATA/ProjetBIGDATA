@@ -100,11 +100,11 @@ Orchestration : Airflow (batch quotidien + supervision du streaming)
 | HDFS (1 NameNode + 1 DataNode, réplication 1) | ✅ Fait | `infra/hadoop/compose.yml` |
 | Spark (1 master + 1 worker) | ✅ Fait | `infra/spark/compose.yml`, test d'écriture/lecture HDFS réussi |
 | Catalogue Iceberg (Hadoop) | 🔄 En cours | `infra/spark/spark-defaults.conf`, catalogue nommé `lakehouse` |
-| Airflow + PostgreSQL | ⬜ À faire | Ablaye |
-| MongoDB + Metabase | ⬜ À faire | Ablaye (infra), Mouhamed (données et dashboard) |
+| Airflow + PostgreSQL | ✅ Fait (infra) | Ablaye : `hello_datapulse` seulement ; DAG `datapulse_daily` à faire |
+| MongoDB + Metabase | ✅ Infra + dashboard | Ablaye : dashboard 8 cartes, correcteur lecture seule ; Mouhamed : données serving à alimenter |
 | Ingestion batch, jobs PySpark, schéma en étoile | 🔄 En cours | Omar : bronze (Olist + historique synthétique, 5,59 M lignes) et silver faits ; gold et schéma en étoile à faire |
-| Producteur Kafka, streaming, restitution | ⬜ À faire | Mouhamed |
-| `verify.sh`, hébergement, HTTPS | ⬜ À faire | Ablaye (squelette de `verify.sh` déjà présent) |
+| Producteur Kafka, streaming, restitution | 🔄 Partiel | Ablaye : intégration producer + topic 3 partitions + verify (code producer : Mouhamed) ; Mouhamed : streaming et restitution |
+| `verify.sh`, hébergement, HTTPS | 🔄 Partiel | Ablaye : `verify.sh` et proxy local Caddy ; HTTPS/domaine de production à faire |
 
 Cette table est mise à jour à chaque fusion dans `main`.
 
@@ -158,12 +158,19 @@ Cette table est mise à jour à chaque fusion dans `main`.
        --master spark://spark-master:7077 --executor-memory 1g --total-executor-cores 1 \
        /opt/spark-apps/batch/olist_to_bronze.py --date 2026-12-07 --source synth
      ```
-   - *(producteur Kafka : à documenter)*
+   - **Producteur Kafka** (clics, paniers, commandes synthétiques, clé `session_id`) : le service `producer` tourne en permanence à 20 événements/s et le service one-shot `kafka-init` crée le topic `datapulse_events` avec 3 partitions.
+     ```bash
+     docker compose up -d kafka-init producer
+     docker logs producer --tail 20
+     docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 \
+       --describe --topic datapulse_events
+     ```
+     Le message est du JSON sans PII lisible dans `verify.sh` (`session_id` et `customer_id` masqués en `[REDACTED]`).
    - **Bronze → silver** (nettoyage, typage, pseudonymisation des clients, quarantaine) : nécessite `PSEUDONYMIZATION_SALT` dans `.env` (transmis au conteneur `spark-master`, à recréer avec `docker compose up -d spark-master` après modification). Les lignes rejetées vont dans `lakehouse.silver.quarantaine` avec leur motif. Environ 8 minutes sur le profil léger.
      ```bash
      docker exec spark-master /opt/spark/bin/spark-submit        --master spark://spark-master:7077 --driver-memory 512m --executor-memory 1g --total-executor-cores 1        /opt/spark-apps/batch/bronze_to_silver.py --date 2026-12-07
      ```
-6. Vérifier : `./verify.sh` puis `make test`
+6. Vérifier : `./verify.sh` puis `make test` (ou `make test-docker` si Python 3.11 + Java 17 ne sont pas installés localement)
 
 **Chaque membre fait tourner sa propre copie de la plateforme sur sa machine** : les données et les topics créés chez l'un ne sont pas visibles chez les autres. Seul le code est partagé, via GitHub.
 
@@ -178,9 +185,11 @@ Les interfaces ne sont ouvertes que sur `127.0.0.1` (votre machine). Les adresse
 | HDFS NameNode | http://localhost:9870 | `hdfs://namenode:8020` |
 | Spark master | http://localhost:8080 | `spark://spark-master:7077` |
 | Catalogue Iceberg | n/a | catalogue `lakehouse` (tables `lakehouse.bronze.*`, `lakehouse.silver.*`, `lakehouse.gold.*`) |
-| Airflow | http://localhost:8081 *(à venir)* | n/a |
-| MongoDB | `localhost:27017` *(à venir)* | `mongo:27017` |
-| Metabase | http://localhost:3000 *(à venir)* | n/a |
+| Airflow | http://localhost:8081 | n/a |
+| MongoDB | `localhost:27017` | `mongo:27017` |
+| Metabase | http://localhost:3000 | n/a |
+| Proxy local Caddy | http://localhost:8088/dashboard-live?src=/dashboard | n/a |
+| Producer Kafka | n/a (logs `docker compose logs producer`) | `kafka:9092`, topic `datapulse_events` |
 
 ## Commandes utiles
 
@@ -220,13 +229,13 @@ docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 \
 4. Déposer les requêtes SQL commentées dans `sql/`, le job MapReduce comparatif dans `mapreduce/`, et au moins 5 tests PySpark dans `tests/`.
 
 ### Mouhamed : temps réel et restitution
-1. Écrire le producteur Kafka (JSON, clé `session_id`, gestion des erreurs et reconnexions) et le générateur de clics, paniers et commandes dans `ingestion/`. **Kafka n'est joignable que depuis le réseau Docker** (`kafka:9092`, port non publié sur votre machine) : le producteur doit donc tourner dans un conteneur. Convenez avec Ablaye du service à ajouter.
-2. Créer le topic principal avec **3 partitions** et justifier la clé de partitionnement dans le rapport.
-3. Écrire le job Spark Structured Streaming dans `spark/streaming/` : fenêtres temporelles, watermark, checkpoint. Il lit Kafka via le paquet `org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3` (option `--packages` de `spark-submit`).
-4. Définir le modèle de données MongoDB dans `serving/` à partir des requêtes du tableau de bord, puis préparer le dashboard Metabase (export dans `dashboard/`).
+1. ~~Producteur Kafka~~ **code Mouhamed, service intégré par Ablaye** : `ingestion/producer.py` + `infra/ingestion` (JSON, clé `session_id`, 3 partitions, 20 evt/s). Le producer tourne dans le réseau Docker.
+2. Écrire le job Spark Structured Streaming dans `spark/streaming/` : fenêtres temporelles, watermark, checkpoint. Il lit Kafka via le paquet `org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3` (option `--packages` de `spark-submit`).
+3. Définir le modèle de données MongoDB dans `serving/` à partir des requêtes du tableau de bord, puis alimenter `datapulse.indicateurs` pour les 8 cartes Metabase.
 
 ### Ablaye : infrastructure et intégration
-Airflow + PostgreSQL, MongoDB + Metabase, `verify.sh`, hébergement, HTTPS et sécurité, DAG Airflow et contrôles qualité, `GRADING.md`, relecture des pull requests.
+Fait : Airflow + PostgreSQL (infra), MongoDB + Metabase (infra), dashboard 8 cartes, vue live, compte `correcteur` lecture seule, proxy local Caddy, `verify.sh`, `GRADING.md`.
+Restant : DAG `datapulse_daily` et contrôles qualité, HTTPS/domaine de production, authentification de toutes les interfaces, comptes correcteur Kafka/HDFS/Mongo, relecture des pull requests.
 
 ## Règles de travail
 

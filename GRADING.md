@@ -1,27 +1,349 @@
-# GRADING - Groupe N - Theme T4
+# GRADING - Groupe N - Thème T4
 
-## Acces (identifiants : annexe confidentielle du rapport)
-| Interface        | URL                          | Compte      | Rubriques |
-|------------------|------------------------------|-------------|-----------|
-| Tableau de bord  | https://<domaine>/dashboard  | correcteur  | R6, R9    |
-| Airflow          | https://<domaine>/airflow    | correcteur  | R2, R8    |
-| Kafka UI         | https://<domaine>/kafka      | correcteur  | R3        |
-| Spark / HDFS UI  | https://<domaine>/spark      | correcteur  | R5        |
-| API (bonus)      | https://<domaine>/api/health | -           | Bonus     |
+## Accès
 
-## Derniere sortie de verify.sh (horodatee)
-<copier la sortie ici, et l'URL d'une page de statut si disponible>
+Identifiants réels : **annexe confidentielle du rapport**, jamais dans Git. Le compte `correcteur` Metabase est provisionné par `infra/metabase/provision_correcteur.py` ; le compte `correcteur` Airflow est provisionné dans `infra/airflow/compose.yml`. Les comptes `correcteur` Kafka/HDFS/Mongo et les accès production restent à renseigner après hébergement et HTTPS.
 
-## Requetes de verification (resultat attendu)
-1. SHOW TABLES IN gold;                                   -> fait_xxx, dim_temps, dim_...
-2. SELECT COUNT(*) FROM gold.fait_xxx;                    -> ~N lignes
-3. SELECT * FROM gold.fait_xxx.snapshots;                 -> >= 2 instantanes
-4. SELECT COUNT(*) FROM gold.fait_xxx VERSION AS OF <id>; -> time travel
-5. Requete NoSQL : <commande>                             -> donnees de moins de 5 min
+| Interface | URL locale | URL production | Compte | Rubriques |
+|---|---|---|---|---|
+| Tableau de bord Metabase | http://localhost:8088/dashboard/2 (proxy) ; http://localhost:3000 (direct) | https://<domaine>/dashboard | `correcteur`, lecture seule ; `admin` pour provisionner | R6, R9 ; R7, R8 serving/orchestration en amont |
+| Vue live 60 s | http://localhost:8088/dashboard-live?src=/dashboard | https://<domaine>/dashboard-live?src=/dashboard | `correcteur`, lecture seule | R9 |
+| Airflow | http://localhost:8081 | https://<domaine>/airflow | `correcteur`, Viewer ; `admin` pour exploiter | R2, R8 |
+| Kafka UI (Kafdrop) | http://localhost:9000 | https://<domaine>/kafka | `correcteur`, lecture seule ; provisionnement restant | R3 |
+| Spark | http://localhost:8080 | https://<domaine>/spark | `correcteur`, lecture seule ; ne pas exposer sans contrôle | R5 |
+| HDFS | http://localhost:9870 | non public par défaut ; HTTPS + authentification si exposition | `correcteur`, lecture seule ; provisionnement restant | R2, R4 |
+| MongoDB | `mongodb://localhost:27017`, non public en production | accès non exposé ; Metabase serveur utilise `mongo:27017` | `root` restreint ; `correcteur`, lecture seule ; `metabase`, lecture `datapulse.indicateurs` ; provisionnement restant | R7, R9 |
+| API (bonus, non implémentée) | http://localhost:8000/api/health | https://<domaine>/api/health | `correcteur` ; route `/health` à créer | Bonus |
 
-## Ou trouver chaque exigence
-| Exigence | Fichier(s)                         |
-|----------|------------------------------------|
-| Etape 1  | airflow/dags/..., ingestion/...    |
-| Etape 2  | ingestion/producer.py              |
-| ...      | ...                                |
+Le proxy local Caddy (`infra/proxy`) écoute sur `127.0.0.1:8088`, sert `/dashboard-live`, route le reste vers Metabase et remplace l'en-tête `X-Frame-Options` par `frame-ancestors 'self'` pour autoriser la vue live. Le point d'entrée HTTPS de production, le domaine et l'authentification de toutes les interfaces restent à implémenter ; les URLs `https://<domaine>/...` ne sont pas une plateforme encore déployée.
+
+## État réel du livrable
+
+- **Fait** : `verify.sh`, `GRADING.md`.
+- **Fait** : script reproductible `infra/metabase/provision_dashboard.py`.
+- **Fait** : dashboard Metabase MongoDB à 8 indicateurs (4 scalaires, 4 tableaux), export sanitisé `dashboard/datapulse_t4_metabase_dashboard.json`, sans créateur ni email.
+- **Fait** : vue `dashboard/live.html`, rechargement automatique toutes les 60 secondes, CSP et allowlist `/dashboard`.
+- **Fait** : service producer Kafka `infra/ingestion` (image Python 3.11 + `kafka-python`), service one-shot `kafka-init` qui crée `datapulse_events` avec 3 partitions, producer permanent `restart: unless-stopped` à 20 événements/s par défaut.
+- **Fait** : proxy local Caddy `infra/proxy` sur `127.0.0.1:8088`, vue live `/dashboard-live`, proxy Metabase, suppression de `X-Frame-Options` et `Content-Security-Policy` de Metabase remplacée par `frame-ancestors 'self'`.
+- **Fait** : compte `correcteur` Metabase en lecture seule via `infra/metabase/provision_correcteur.py` : groupe All Users passé en lecture, création d'utilisateur, aucune élévation administrateur.
+- **Testé** : provisionnement Metabase testé sur instance temporaire vierge : 8 cartes, requêtes MongoDB validées sur 43 documents de test (scalaires + multi-lignes par catégorie/heure) ; re-provisionnement testé, une carte non gérée est conservée.
+- **Testé** : producer réel : topic `datapulse_events` à 3 partitions, 20 événements/s, 0 erreur ; `verify.sh` lit un message par partition et masque `session_id`/`customer_id` en `[REDACTED]`.
+- **Testé** : `verify.sh`, `bash -n`, **Shellcheck**, `docker compose config`, exécution réelle locale avec producer et proxy ; timeout `999` plafonné à `110` ; document serving frais testé séparément (`SERVING_LATEST_VALUE=123.45`, `SERVING_FRESH=true`) mais la collection réelle est encore vide.
+- **Testé** : compte `correcteur` : dashboard lisible (`CORRECTEUR_DASHBOARD_READ=OK`), écriture refusée (`CORRECTEUR_WRITE_BLOCKED=OK`), `can_write=false`, non administrateur. Proxy : `/dashboard/2` sans `X-Frame-Options`, CSP `frame-ancestors 'self'` ; `/dashboard-live` répond en 200.
+- **Testé** : environnement propre Linux Python 3.11 + Java 17, `pip install -r requirements-dev.txt`, `pytest tests/` : **30 passed in 49.32s** ; `docker stats` local : environ **4,3 GiB** au total, sous le budget de 11 Go.
+- **Pas encore prêt** : production Metabase sur `datapulse.indicateurs`, streaming, gold, serving alimenté, DAG `datapulse_daily`, hébergement HTTPS/domaine, authentification de toutes les interfaces, compte `correcteur` Kafka/HDFS/Mongo, rapport et vidéo.
+
+## Commandes de vérification
+
+Charger les variables locales (Git Bash) :
+
+```bash
+set -a
+. ./.env
+set +a
+```
+
+PowerShell équivalent, sans afficher les valeurs :
+
+```powershell
+Get-Content .env | ForEach-Object {
+  if ($_ -match '^([A-Za-z_][A-Za-z0-9_]*)=(.*)$') {
+    Set-Item "Env:$($matches[1])" $matches[2]
+  }
+}
+```
+
+Démarrer la plateforme, le topic et le producer :
+
+```bash
+cp .env.example .env   # première installation seulement
+docker compose up -d   # démarre kafka-init puis producer, proxy inclus
+docker compose ps
+./verify.sh
+```
+
+Le topic est créé par `kafka-init` avec 3 partitions :
+
+```bash
+docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 \
+  --describe --topic datapulse_events
+docker logs producer --tail 20
+```
+
+Provisionner le tableau de bord après création de `datapulse.indicateurs` :
+
+```bash
+python infra/metabase/provision_dashboard.py
+```
+
+Le script lit `METABASE_URL`, `METABASE_ADMIN_EMAIL`, `METABASE_ADMIN_PASSWORD`, `MONGO_*` et `SERVING_*` depuis l'environnement. Il refuse une URL `http://` hors `localhost`/`127.0.0.1`/`::1` ; la production doit être en HTTPS. Il masque les secrets et emails dans ses erreurs, conserve les cartes non gérées lors d'un re-provisionnement et échoue si le dashboard final ne contient pas exactement 8 cartes gérées.
+
+Provisionner le compte `correcteur` Metabase en lecture seule :
+
+```bash
+python infra/metabase/provision_correcteur.py
+```
+
+Le script exige `METABASE_CORRECTEUR_EMAIL` et `METABASE_CORRECTEUR_PASSWORD` ; il refuse toute valeur par défaut. Il passe le groupe All Users en lecture, crée l'utilisateur, vérifie la lecture du dashboard et vérifie que `PUT /api/dashboard/{id}` est refusé en 403. Le mot de passe local est dans `.env` (gitignoré) et doit être recopié dans l'annexe confidentielle, jamais dans Git.
+
+Lancer les tests dans l'environnement conforme Python 3.11 + Java 17 (ou `make test-docker`) :
+
+```bash
+docker run --rm --user root -v "${PWD}:/work" -w /work python:3.11-slim bash -lc \
+  "apt-get update -qq && apt-get install -y -qq default-jre-headless >/dev/null && \
+   pip install -q pytest 'pyspark==3.5.3' && python -m pytest tests/ -q"
+```
+
+### Tester la partie Ablaye en 5 minutes
+
+1. `docker compose up -d` puis `docker compose ps` : `kafka`, `producer`, `metabase`, `proxy` doivent être `Up`.
+2. `docker exec kafka ... --describe --topic datapulse_events` : `PartitionCount: 3` et des offsets qui augmentent.
+3. `./verify.sh` : attendre `KAFKA_STATUS=TOPIC_EXISTS`, `KAFKA_LAST_MESSAGE_STATUS=OK`, `[REDACTED]` sur `session_id`/`customer_id`, et `VERIFY_DURATION_SECONDS < 110`.
+4. Ouvrir `http://localhost:8088/dashboard-live?src=/dashboard` : la vue live doit afficher Metabase sans erreur `X-Frame-Options` ; ouvrir `http://localhost:8088/dashboard/2`.
+5. Se connecter avec le compte `correcteur` : dashboard visible, aucune modification possible. Le dashboard est vide tant que le serving `datapulse.indicateurs` de Mouhamed n'est pas alimenté ; `SERVING_DOCUMENT_COUNT=0` est donc normal à ce stade.
+
+Variables utiles, sans mettre leurs valeurs réelles dans Git :
+
+```text
+METABASE_URL=http://localhost:3000
+METABASE_ADMIN_EMAIL=<email-admin>
+METABASE_ADMIN_PASSWORD=<annexe-confidentielle>
+METABASE_CORRECTEUR_EMAIL=<email-correcteur>
+METABASE_CORRECTEUR_PASSWORD=<annexe-confidentielle>
+METABASE_DATABASE_NAME=DataPulse MongoDB
+DASHBOARD_NAME=DataPulse T4 - Commerce en ligne
+MONGO_HOST=mongo
+MONGO_PORT=27017
+MONGO_METABASE_USER=<utilisateur-metabase-lecture-seule>
+MONGO_METABASE_PASSWORD=<annexe-confidentielle>
+MONGO_AUTHDB=admin
+SERVING_DB=datapulse
+SERVING_COLLECTION=indicateurs
+SERVING_FRESHNESS_FIELD=updated_at
+KAFKA_TOPIC=datapulse_events
+KAFKA_BOOTSTRAP=kafka:9092
+PRODUCER_EVENTS_PER_SECOND=20
+PRODUCER_NB_CUSTOMERS=50000
+PRODUCER_NB_PRODUCTS=5000
+AIRFLOW_DAG_ID=datapulse_daily
+FRESHNESS_MAX_SECONDS=300
+VERIFY_TIMEOUT_SECONDS=110
+```
+
+La vue live accepte `?src=/dashboard` ou `?src=/dashboard/<id>`. Le proxy local Caddy sert `dashboard/live.html`, route `/dashboard` vers Metabase et configure `frame-ancestors 'self'`, sans ouvrir d'administration. La vue live recharge elle-même chaque 60 s ; elle rejette les URLs externes, `javascript:`, `data:`, `/admin`, `/setup`, `/api` et les chemins hors `/dashboard`.
+
+## Contrat serving `datapulse.indicateurs`
+
+Une document par valeur d'indicateur, une ligne par catégorie pour les indicateurs par catégorie, sans aucune donnée personnelle :
+
+```json
+{
+  "indicateur_id": "ca_derniere_heure",
+  "nom": "CA de la derniere heure",
+  "valeur": 123.45,
+  "unite": "R$",
+  "type": "temps_reel",
+  "categorie": null,
+  "periode": "last_hour",
+  "window_end": "2026-12-10T00:00:00Z",
+  "updated_at": "2026-12-10T00:00:00Z",
+  "source": "kafka_commandes"
+}
+```
+
+Champs obligatoires pour les cartes : `indicateur_id`, `valeur`, `updated_at`. Champs recommandés : `nom`, `unite`, `type`, `categorie`, `category`, `periode`, `window_end`, `source`. Les cartes scalaires trient par `updated_at` décroissant et prennent le document le plus récent par `indicateur_id`. Les cartes par catégorie lisent plusieurs documents : top 10 catégories, CA par catégorie (20 lignes), conversion par catégorie (20 lignes), commandes par heure (24 lignes). `_id`, `customer_id`, `customer_unique_id`, `customer_id_hash`, noms, emails, adresses et identifiants clients ne sont ni requis ni affichés.
+
+**Au moins 3 indicateurs temps réel et 2 indicateurs croisés historique + flux.** Les `valeur`, `window_end`, `updated_at`, `source`, `categorie`, `origine` et références historiques détaillées restent sous la responsabilité du serving/streaming ; ce dashboard ne calcule pas lui-même les agrégats.
+
+## Les 8 indicateurs
+
+| N° | `indicateur_id` | Indicateur | Type | Source attendue | Résultat attendu | Actualisation |
+|---:|---|---|---|---|---|---|
+| 1 | `ca_derniere_heure` | Chiffre d'affaires de la dernière heure | temps réel | commandes Kafka + prix articles | `valeur` numérique en R$ | ≤ 60 s via vue live |
+| 2 | `ca_derniere_heure_vs_historique` | CA dernière heure vs moyenne historique de la même heure | croisé | flux commandes + historique Olist/synth silver/gold | écart ou ratio vs moyenne historique | ≤ 60 s via vue live |
+| 3 | `conversion_categorie_direct_vs_historique` | Taux de conversion en direct par catégorie comparé à l'historique Olist | croisé + temps réel | clics/paniers/commandes Kafka + historique Olist catégories | taux direct et historique ou écart par `categorie` | ≤ 60 s via vue live |
+| 4 | `commandes_par_minute` | Commandes par minute | temps réel | commandes Kafka | nombre commandes / min | ≤ 60 s via vue live |
+| 5 | `panier_moyen_direct` | Panier moyen en direct | temps réel | commandes + paniers Kafka | valeur moyenne panier R$ | ≤ 60 s via vue live |
+| 6 | `top_categories_direct` | Top catégories en direct | temps réel | clics + commandes Kafka + produits/catégories | catégories actives et `valeur` | ≤ 60 s via vue live |
+| 7 | `ca_par_categorie` | Chiffre d'affaires par catégorie | batch | Olist + synth silver/gold + produits/catégories | CA par `categorie`, `valeur` numérique | quotidien / Airflow |
+| 8 | `commandes_par_heure` | Commandes par heure | batch | Olist + synth orders + dimension temps | profil commandes / heure | quotidien / Airflow |
+
+Correspondance explicitement exigée par le PDF T4 : `ca_derniere_heure_vs_historique`, `conversion_categorie_direct_vs_historique`. Aucun identifiant client n'apparaît.
+
+## Dernière sortie de `verify.sh`
+
+Sortie observée **en local**, instance sans données projet ; `bronze.smoke` est un reliquat de smoke test, pas une table Olist ; `SERVICES_RUNNING=13` correspond aux services actifs, `airflow-init` et `kafka-init` étant des conteneurs one-shot terminés parmi `SERVICES_CONFIGURED=15`. Le producer et le proxy sont actifs. Cette sortie **n'est pas** une preuve production ni un run `datapulse_daily`.
+
+Horodatage : `2026-12-10T02:47:21Z`, fin `2026-12-10T02:48:17Z`, durée observée `56 s`, limite interne `110 s` (plafonnée), exigence `< 120 s`. La sortie complète `docker compose ps`, les logs Spark et la sortie production restent à joindre en annexe C du rapport.
+
+```text
+--- 1. Services actifs - 2026-12-10T02:47:21Z ---
+DataPulse verification started at 2026-12-10T02:47:21Z
+SERVICES_CONFIGURED=15
+SERVICES_RUNNING=13
+NAME                IMAGE                             COMMAND                  SERVICE             CREATED          STATUS                 PORTS
+airflow-scheduler   apache/airflow:2.10.5             "/usr/bin/dumb-init …"   airflow-scheduler   30 hours ago     Up 3 hours             8080/tcp
+airflow-webserver   apache/airflow:2.10.5             "/usr/bin/dumb-init …"   airflow-webserver   30 hours ago     Up 3 hours             127.0.0.1:8081->8080/tcp
+datanode            apache/hadoop:3.3.6               "/usr/local/bin/dumb…"   datanode            3 days ago       Up 3 hours
+kafdrop             obsidiandynamics/kafdrop:latest   "/kafdrop.sh"            kafdrop             3 days ago       Up 3 hours             127.0.0.1:9000->9000/tcp
+kafka               apache/kafka:3.8.0                "/__cacert_entrypoin…"   kafka               3 days ago       Up 3 hours             9092/tcp
+metabase            metabase/metabase:latest          "/app/run_metabase.sh"   metabase            40 minutes ago   Up 40 minutes          127.0.0.1:3000->3000/tcp
+mongo               mongo:7.0                         "docker-entrypoint.s…"   mongo               3 days ago       Up 3 hours             127.0.0.1:27017->27017/tcp
+namenode            apache/hadoop:3.3.6               "/usr/local/bin/dumb…"   namenode            3 days ago       Up 3 hours             127.0.0.1:9870->9870/tcp
+postgres            postgres:16-alpine                "docker-entrypoint.s…"   postgres            3 days ago       Up 3 hours (healthy)   5432/tcp
+producer            datapulse-groupen-producer        "python /app/produce…"   producer            16 minutes ago   Up 16 minutes
+proxy               caddy:2.8-alpine                  "caddy run --config …"   proxy               11 minutes ago   Up 10 minutes          127.0.0.1:8088->8088/tcp
+spark-master        apache/spark:3.5.3-python3        "/opt/entrypoint.sh …"   spark-master        47 minutes ago   Up 47 minutes          127.0.0.1:8080->8080/tcp
+spark-worker        apache/spark:3.5.3-python3        "/opt/entrypoint.sh …"   spark-worker        3 days ago       Up 3 hours
+
+--- 2. Dernier message Kafka ---
+KAFKA_TOPIC=datapulse_events
+KAFKA_STATUS=TOPIC_EXISTS
+KAFKA_LAST_MESSAGE_STATUS=OK
+PARTITION=0 OFFSET=6836
+CreateTime:1796870849547	Partition:0	{"event_id":"055c8bfb-6b44-4bda-a70e-6f615a109bb1","event_time":"2026-12-10T02:47:29.547+00:00","event_type":"click","session_id":"[REDACTED]","customer_id":"[REDACTED]","product_id":"prod_01922","category":"housewares","price":28.74,"quantity":null,"order_id":null,"order_value":null,"payment_type":null,"items":null,"currency":"BRL","origine":"synthetique"}
+PARTITION=1 OFFSET=6718
+CreateTime:1796870849847	Partition:1	{"event_id":"c64aca49-3f3a-48d9-910e-146f8b494ad8","event_time":"2026-12-10T02:47:29.847+00:00","event_type":"click","session_id":"[REDACTED]","customer_id":"[REDACTED]","product_id":"prod_00092","category":"garden_tools","price":51.98,"quantity":null,"order_id":null,"order_value":null,"payment_type":null,"items":null,"currency":"BRL","origine":"synthetique"}
+PARTITION=2 OFFSET=6643
+CreateTime:1796870849947	Partition:2	{"event_id":"3ede02f4-c7f2-4cb3-ab29-69e1001600b6","event_time":"2026-12-10T02:47:29.947+00:00","event_type":"click","session_id":"[REDACTED]","customer_id":"[REDACTED]","product_id":"prod_00634","category":"bed_bath_table","price":15.54,"quantity":null,"order_id":null,"order_value":null,"payment_type":null,"items":null,"currency":"BRL","origine":"synthetique"}
+
+--- 3. Lignes par zone Iceberg (bronze / silver / gold) ---
+VERIFY_ZONE_TABLE zone=bronze table=smoke rows=2
+VERIFY_ZONE_TOTAL zone=bronze tables=1 rows=2
+BRONZE_TOTAL=2
+VERIFY_ZONE_TOTAL zone=silver tables=0 rows=0
+SILVER_TOTAL=0
+VERIFY_ZONE_TOTAL zone=gold tables=0 rows=0
+GOLD_TOTAL=0
+
+--- 4. Dernier run Airflow ---
+AIRFLOW_DAG_ID=hello_datapulse
+AIRFLOW_LAST_RUN_STATUS=OK
+{"dag_id": "hello_datapulse", "end_date": "2026-12-07T01:23:57.384380+00:00", "execution_date": "2026-12-06T00:00:00+00:00", "run_id": "scheduled__2026-12-06T00:00:00+00:00", "start_date": "2026-12-07T01:23:42.593940+00:00", "state": "success"}
+AIRFLOW_LAST_RUN_STATE=success
+
+--- 5. Fraicheur de la restitution ---
+SERVING_DB=datapulse
+SERVING_COLLECTION=indicateurs
+SERVING_FRESHNESS_FIELD=updated_at
+FRESHNESS_MAX_SECONDS=300
+SERVING_DOCUMENT_COUNT=0
+SERVING_FRESHNESS_STATUS=EMPTY
+SERVING_FRESH=false
+
+VERIFY_DURATION_SECONDS=56
+VERIFY_TIMEOUT_SECONDS=110
+=== DataPulse verification terminee 2026-12-10T02:48:17Z ===
+```
+
+## Requêtes de vérification
+
+Spark SQL :
+
+```sql
+SHOW TABLES IN lakehouse.bronze;
+SHOW TABLES IN lakehouse.silver;
+SHOW TABLES IN lakehouse.gold;
+
+SELECT COUNT(*) FROM lakehouse.bronze.olist_orders;
+SELECT COUNT(*) FROM lakehouse.silver.orders;
+SELECT COUNT(*) FROM lakehouse.silver.quarantaine;
+SELECT COUNT(*) FROM lakehouse.gold.fait_commandes;
+SELECT COUNT(*) FROM lakehouse.gold.indicateurs_temps_reel;
+
+SELECT COUNT(*) FROM lakehouse.silver.orders WHERE order_id IS NULL;
+SELECT COUNT(*) FROM lakehouse.silver.orders WHERE customer_id_hash IS NULL;
+SELECT COUNT(*) FROM lakehouse.gold.fait_commandes WHERE commande_id IS NULL;
+
+SELECT order_id, COUNT(*) AS n
+FROM lakehouse.silver.orders
+GROUP BY order_id
+HAVING COUNT(*) > 1
+LIMIT 20;
+
+SELECT commande_id, COUNT(*) AS n
+FROM lakehouse.gold.fait_commandes
+GROUP BY commande_id
+HAVING COUNT(*) > 1
+LIMIT 20;
+```
+
+Les noms gold `fait_commandes`, `commande_id`, `dim_*`, `indicateurs_temps_reel`, les colonnes obligatoires et les résultats `~N lignes` sont **à aligner avec le schéma livré par Omar** ; ils ne sont pas encore présents dans le dépôt.
+
+Iceberg :
+
+```sql
+SELECT * FROM lakehouse.gold.fait_commandes.snapshots;
+SELECT * FROM lakehouse.gold.fait_commandes.history;
+
+SELECT COUNT(*)
+FROM lakehouse.gold.fait_commandes
+VERSION AS OF <snapshot_id>;
+
+SELECT COUNT(*)
+FROM lakehouse.gold.fait_commandes
+TIMESTAMP AS OF <timestamp>;
+```
+
+Évolution de schéma, **à exécuter sur environnement de test**, pas sur données réelles sans validation :
+
+```sql
+ALTER TABLE lakehouse.gold.fait_commandes ADD COLUMN verification_col STRING;
+DESCRIBE lakehouse.gold.fait_commandes;
+```
+
+Résultats attendus : `snapshots` ≥ 2 après rerun, `VERSION AS OF <snapshot_id>` lit un snapshot antérieur, `ALTER TABLE ADD COLUMN` n'exige pas la réécriture des données. Le silver implémente déjà `ALTER TABLE ... ADD COLUMN` sur bronze, mais la démonstration gold reste à faire.
+
+NoSQL, lecture seule :
+
+```javascript
+use datapulse
+
+db.indicateurs.find({ indicateur_id: "ca_derniere_heure" })
+  .sort({ updated_at: -1 })
+  .limit(1)
+
+db.indicateurs.find({
+  updated_at: { $gte: new Date(Date.now() - 60000) }
+}).sort({ updated_at: -1 }).limit(1)
+
+db.indicateurs.aggregate([
+  { $sort: { updated_at: -1 } },
+  { $limit: 1 },
+  { $project: { _id: 0, indicateur_id: 1, valeur: 1, updated_at: 1 } }
+])
+```
+
+Résultat attendu pour `verify.sh` : `SERVING_DOCUMENT_COUNT` > 0, `SERVING_FRESHNESS_STATUS=OK`, `SERVING_FRESH=true`, `SERVING_AGE_SECONDS` ≥ 0 et ≤ `FRESHNESS_MAX_SECONDS` (recommandé ≤ 60 pour les indicateurs temps réel, ≤ 300 pour verify.sh), `SERVING_LATEST_AT`, `SERVING_LATEST_VALUE` numérique issu de `valeur`, donnée de moins de 5 minutes dans la vue Metabase live 60 s. `STALE`, `INVALID_DATE`, `FUTURE_TIMESTAMP`, `MISSING_FIELD`, `EMPTY` et `UNKNOWN` ne valent pas `SERVING_FRESH=true`. **Contrepartie exacte à confirmer avec Mouhamed.**
+
+## Où trouver chaque exigence
+
+| Exigence PDF | Fichiers | État |
+|---|---|---|
+| Étape 1 ingestion batch | `ingestion/olist/download_olist.py`, `spark/batch/olist_to_bronze.py`, `spark/batch/generate_synth_history.py`, `sql/ddl/01_bronze_olist.sql` | **Partiel**, travail Omar ; DAG chaîné pendant Ablaye |
+| Étape 2 Kafka | `infra/kafka/compose.yml`, `infra/ingestion`, `ingestion/producer.py`, `verify.sh`, `KAFKA_TOPIC`, `KAFKA_LAST_MESSAGE_STATUS`, `KAFKA_STATUS` | **Producer + infra + verify** ; topic `datapulse_events` créé avec 3 partitions, clé `session_id`, producer permanent 20 evt/s, 0 erreur, PII masquée ; ACL/correcteur Kafka restant |
+| Étape 3 lakehouse | `infra/spark/spark-defaults.conf`, `sql/ddl/01_bronze_olist.sql`, `sql/ddl/02_silver.sql`, `spark/batch/bronze_to_silver.py`, `sql/ddl`, `spark/batch` | **Bronze + silver**, gold Omar restant ; catalogue `lakehouse`, zones, partitionnement, time travel, schema evolution gold à démontrer |
+| Étape 4 batch | `spark/batch/bronze_to_silver.py`, `spark/batch`, `sql`, `mapreduce`, `tests` | **Partiel**, silver + tests ; gold, 5 requêtes, MapReduce/Spark restants |
+| Étape 5 streaming | `infra/kafka`, `spark/streaming`, `serving`, `dashboard`, `verify.sh` | **Verify streaming**, job Structured Streaming Mouhamed restant ; watermark, checkpoint, 3 indicateurs + 2 croisés |
+| Étape 6 restitution | `infra/mongo/compose.yml`, `serving`, `dashboard`, `infra/proxy`, `infra/metabase/provision_dashboard.py`, `infra/metabase/provision_correcteur.py`, `dashboard/datapulse_t4_metabase_dashboard.json` | **Dashboard + infra + proxy local**, compte `correcteur` lecture seule provisionné ; modèle `indicateurs`, loader Mouhamed, clés/index, données restant |
+| Étape 7 orchestration | `infra/airflow/compose.yml`, `airflow/dags/hello_datapulse.py`, `verify.sh`, `GRADING.md` | **Infra + verify**, `hello_datapulse` exemple seulement ; `datapulse_daily`, QC, retries, alertes, backfill, streaming check restants |
+| Étape 8 visualisation | `infra/metabase`, `dashboard`, `dashboard/live.html`, `dashboard/datapulse_t4_metabase_dashboard.json`, `infra/metabase/provision_dashboard.py`, `infra/metabase/provision_correcteur.py`, `infra/proxy` | **Dashboard 8 + live 60 s + proxy + `correcteur`**, données serving + production restantes |
+| Étape 9 vérification | `verify.sh`, `tests`, `Makefile`, `GRADING.md`, `.github/workflows/ci.yml`, `.github/workflows/ci-cd.yml`, `.github/workflows/pr-rules.yml`, `requirements-dev.txt` | **Verify + GRADING**, **30 tests `pytest` `30 passed`** en Python 3.11 + Java 17, Shellcheck `verify.sh`, `docker compose config`, `verify.sh` réel local **56 s** avec producer et proxy ; contrôles gold/streaming + QC DAG restants ; `.github/workflows/ci-cd.yml` et `.github/workflows/pr-rules.yml` **non trackés** ; CI à relire/committer |
+| Qualité automatique | `tests/test_bronze_to_silver.py`, `tests/test_olist_to_bronze.py`, `tests/test_generate_synth_history.py`, `tests/test_ingestion_olist.py`, `airflow/dags` | Tests existants ; **3 QC Airflow** clés uniques + non-null + fraîcheur restantes ; pseudonymisation testée silver |
+| Déploiement | `docker-compose.yml`, `infra`, `.env.example`, `.gitignore`, `README.md`, `.github/workflows/ci-cd.yml`, `infra/proxy`, `GRADING.md`, `verify.sh` | **Reproductibilité partielle** ; producer permanent et proxy local Caddy opérationnels ; hébergement, domaine, HTTPS production + Let's Encrypt, auth toutes interfaces, read-only Kafka/HDFS/Mongo, secrets scan, `docker stats`, rollback, J→J+30 restants |
+| Rapport | `GRADING.md`, `README.md`, PDF professeur | **GRADING** ; rapport `BigData_G<n>_T4_Rapport.pdf` 25-36 pages, annexes A-E, `BigData_G<n>_Identifiants.pdf`, tableau répartition signé restants |
+| Vidéo | `dashboard`, `verify.sh` | **Absente** ; vidéo 8-10 min, event source→Kafka→gold/Mongo→Metabase + verify + `verify.sh` output restante |
+| Licences / données personnelles | `README.md`, `ingestion/olist/download_olist.py`, `spark/batch/generate_synth_history.py`, `spark/batch/bronze_to_silver.py`, `.gitignore` | Olist CC BY-NC-SA à confirmer ; attribution + licences rapport ; hachage salé `customer_id`, `customer_unique_id` silver ; no clear ids dashboard ; loi sénégalaise n° 2008-12 à documenter |
+| Organisation | `README.md`, historique Git, `GRADING.md` | **Partiel** ; contributions Ablaye : producer/infra, proxy, correcteur, dashboard, verify, GRADING ; batch/silver Omar ; streaming/serving Mouhamed restants ; **Mouhamed n'a pas de commit visible dans cette copie** ; tableau signé + planning réel rapport |
+
+## Contrôles avant rendu
+
+- `./verify.sh` en moins de 2 minutes (**56 s** observées), sortie complète horodatée recopiée ci-dessus + annexe C.
+- `pytest tests/` (**30 passed**), shellcheck, `docker compose config`, scan secrets Gitleaks.
+- `docker stats`, consommation totale < 11 Go en profil léger, production mesurée.
+- `docker compose down` puis `docker compose up -d` : topic recréé, producer relancé, proxy actif, données non effacées.
+- `git clone`, `.env`, `docker compose up -d`, chargement données documenté, producer permanent, Airflow run `{{ ds }}`, rejeu d'une date passée, dashboard check, serving freshness check, `provision_correcteur.py` idempotent.
+- Aucun `.env`, mot de passe, clé, donnée personnelle ou secret dans Git.
+- `verify.sh`, `GRADING.md`, `dashboard/`, `infra/metabase/provision_dashboard.py`, `infra/metabase/provision_correcteur.py`, `infra/ingestion`, `infra/proxy`, `docker-compose.yml` sans modification des parties non attribuées.
+- Plateforme HTTPS accessible J→J+30 ; deux tentatives espacées de 24 h ; accès correcteur testé sur Metabase et à étendre à Kafka/HDFS/Mongo.
+- Rapport + vidéo + identifiants confidentiels séparés + annexe E usage IA.
