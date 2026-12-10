@@ -2,20 +2,24 @@
 
 ## Accès
 
-Identifiants réels : **annexe confidentielle du rapport**, jamais dans Git. Le compte `correcteur` Metabase est provisionné par `infra/metabase/provision_correcteur.py` ; le compte `correcteur` Airflow est provisionné dans `infra/airflow/compose.yml`. Les comptes `correcteur` Kafka/HDFS/Mongo et les accès production restent à renseigner après hébergement et HTTPS.
+Identifiants réels : **annexe confidentielle du rapport**, jamais dans Git. Le compte `correcteur` Metabase est provisionné par `infra/metabase/provision_correcteur.py` ; le compte `correcteur` Airflow est provisionné dans `infra/airflow/compose.yml`. Le compte `correcteur` Kafka utilise SASL/SCRAM-SHA-256 avec ACL `READ`/`DESCRIBE` sur `datapulse_events`, sans `WRITE` ; le compte `correcteur` HDFS a un ACL récursif `r-x`, sans `WRITE`, sur `/datalake` ; le compte `correcteur` MongoDB a le rôle `read` sur `datapulse`. Le mot de passe Kafka est `KAFKA_CORRECTEUR_PASSWORD`, celui Mongo `MONGO_CORRECTEUR_PASSWORD`, et les accès proxy sont `PROXY_ADMIN_PASSWORD` / `PROXY_CORRECTEUR_PASSWORD`. Les accès production et l'authentification Kerberos/TLS Kafka/HDFS restent à renseigner après hébergement, domaine et HTTPS.
 
 | Interface | URL locale | URL production | Compte | Rubriques |
 |---|---|---|---|---|
 | Tableau de bord Metabase | http://localhost:8088/dashboard/2 (proxy) ; http://localhost:3000 (direct) | https://<domaine>/dashboard | `correcteur`, lecture seule ; `admin` pour provisionner | R6, R9 ; R7, R8 serving/orchestration en amont |
 | Vue live 60 s | http://localhost:8088/dashboard-live?src=/dashboard | https://<domaine>/dashboard-live?src=/dashboard | `correcteur`, lecture seule | R9 |
-| Airflow | http://localhost:8081 | https://<domaine>/airflow | `correcteur`, Viewer ; `admin` pour exploiter | R2, R8 |
-| Kafka UI (Kafdrop) | http://localhost:9000 | https://<domaine>/kafka | `correcteur`, lecture seule ; provisionnement restant | R3 |
-| Spark | http://localhost:8080 | https://<domaine>/spark | `correcteur`, lecture seule ; ne pas exposer sans contrôle | R5 |
-| HDFS | http://localhost:9870 | non public par défaut ; HTTPS + authentification si exposition | `correcteur`, lecture seule ; provisionnement restant | R2, R4 |
-| MongoDB | `mongodb://localhost:27017`, non public en production | accès non exposé ; Metabase serveur utilise `mongo:27017` | `root` restreint ; `correcteur`, lecture seule ; `metabase`, lecture `datapulse.indicateurs` ; provisionnement restant | R7, R9 |
+| Airflow | http://localhost:8081 | https://airflow.<domaine> | `correcteur`, Viewer ; `admin` pour exploiter | R2, R8 |
+| Kafka UI (Kafdrop) | http://localhost:8084 (proxy `admin`) ; http://localhost:9000 (direct local) | https://kafka.<domaine> | `admin`, Kafdrop ; `correcteur`, lecture seule Kafka sur `kafka:9094`, pas Kafdrop admin ; Kafdrop local reste sur le listener interne protégé par Caddy | R3 |
+| Spark | http://localhost:8082 (proxy authentifié) ; http://localhost:8080 (direct local) | https://spark.<domaine> | `admin` / `correcteur`, accès proxy ; pas de lecture seule backend Spark ; ne pas exposer sans contrôle | R5 |
+| HDFS | http://localhost:8083 (proxy authentifié) ; http://localhost:9870 (direct local) | https://hdfs.<domaine>, non public par défaut | `correcteur`, lecture seule via ACL ; `admin` pour exploiter ; authentification web Caddy ; Kerberos/Ranger requis en production | R2, R4 |
+| MongoDB | `mongodb://localhost:27017`, non public en production | accès non exposé ; Metabase serveur utilise `mongo:27017` | `root` restreint ; `correcteur`, lecture seule `datapulse` ; `metabase`, lecture `datapulse.indicateurs` | R7, R9 |
 | API (bonus, non implémentée) | http://localhost:8000/api/health | https://<domaine>/api/health | `correcteur` ; route `/health` à créer | Bonus |
 
-Le proxy local Caddy (`infra/proxy`) écoute sur `127.0.0.1:8088`, sert `/dashboard-live`, route le reste vers Metabase et remplace l'en-tête `X-Frame-Options` par `frame-ancestors 'self'` pour autoriser la vue live. Le point d'entrée HTTPS de production, le domaine et l'authentification de toutes les interfaces restent à implémenter ; les URLs `https://<domaine>/...` ne sont pas une plateforme encore déployée.
+Le proxy local Caddy (`infra/proxy`) écoute en HTTP sur `127.0.0.1:8088`, sert `/dashboard-live`, route `/dashboard*` vers Metabase et remplace `X-Frame-Options` par `frame-ancestors 'self'` (en-tête HTTP CSP `frame-ancestors 'self'`). Les interfaces sans authentification backend sont protégées par `basic_auth` (`admin` / `correcteur`, hashes générés au démarrage) derrière Caddy ; Kafdrop expose la clé `admin`, tandis que `correcteur` Kafka est un principal SASL/SCRAM read-only, pas un utilisateur Kafdrop read-only.
+
+HTTPS local testé avec certificat interne Caddy : `https://localhost:8443` (tableau de bord + vue live), `https://localhost:8444` (Spark), `https://localhost:8445` (HDFS), `https://localhost:8446` (Kafka), avec `curl -k` ou la CA locale Caddy ; les ports HTTP locaux restent liés à `127.0.0.1`. Non testé avec un domaine réel. **Production** : `docker compose -f docker-compose.yml -f infra/proxy/compose.prod.yml up -d`, `DOMAIN`, `ACME_EMAIL`, DNS `<domaine>`, `airflow.<domaine>`, `kafka.<domaine>`, `spark.<domaine>`, `hdfs.<domaine>`, ports 80/443, `CADDY_MODE=prod`. Sans domaine, DNS et ports publics valides, aucun certificat ACME/production n'est revendiqué.
+
+Limites honnêtes : Kafka `SASL_PLAINTEXT` + ACL `correcteur` est une démonstration locale ; production exige `SASL_SSL`/mTLS, suppression du listener `PLAINTEXT`, `super.users` minimal, TLS, ACLs sur les groupes/topic patterns et non-exposition de Kafdrop. Le listener PLAINTEXT local reste réservé aux services internes ; Kafdrop proxifié utilise ce listener en admin local, il ne prouve pas le confinement `correcteur`. HDFS reste en **authentification simple + ACL** ; `HADOOP_USER_NAME=correcteur` peut être usurpé par un client local, et `correcteur` web n'est pas imposé pour les opérations admin. Production HDFS exige Kerberos/KDC ou Knox/Ranger, TLS, permissions, ownership et contrôle réseau. Spark n'a pas d'autorisation lecture seule backend derrière le `basic_auth`.
 
 ## État réel du livrable
 
@@ -31,7 +35,10 @@ Le proxy local Caddy (`infra/proxy`) écoute sur `127.0.0.1:8088`, sert `/dashbo
 - **Testé** : `verify.sh`, `bash -n`, **Shellcheck**, `docker compose config`, exécution réelle locale avec producer et proxy ; timeout `999` plafonné à `110` ; document serving frais testé séparément (`SERVING_LATEST_VALUE=123.45`, `SERVING_FRESH=true`) mais la collection réelle est encore vide.
 - **Testé** : compte `correcteur` : dashboard lisible (`CORRECTEUR_DASHBOARD_READ=OK`), écriture refusée (`CORRECTEUR_WRITE_BLOCKED=OK`), `can_write=false`, non administrateur. Proxy : `/dashboard/2` sans `X-Frame-Options`, CSP `frame-ancestors 'self'` ; `/dashboard-live` répond en 200.
 - **Testé** : environnement propre Linux Python 3.11 + Java 17, `pip install -r requirements-dev.txt`, `pytest tests/` : **30 passed in 49.32s** ; `docker stats` local : environ **4,3 GiB** au total, sous le budget de 11 Go.
-- **Pas encore prêt** : production Metabase sur `datapulse.indicateurs`, streaming, gold, serving alimenté, DAG `datapulse_daily`, hébergement HTTPS/domaine, authentification de toutes les interfaces, compte `correcteur` Kafka/HDFS/Mongo, rapport et vidéo.
+- **Fait** : DAG `datapulse_daily` (`airflow/dags/datapulse_daily.py`) : `download_olist` → `bronze_olist` → `synth_history` → `bronze_synth` → `silver` → `quality_controls`, retries, `catchup=False`, `max_active_runs=1`, `@daily`, `replicas=8`, `max_quarantine_ratio=0.10`. Tâches Spark exécutées par `docker exec spark-master` grâce au socket Docker monté uniquement dans `airflow-scheduler`, `DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)`, accès root-équivalent à remplacer par un worker Spark/cluster ou un socket proxy restreint en production ; `airflow-init` / `airflow-webserver` n'ont pas le socket, DAGs montés en lecture seule. `schedule` reste pausé par défaut.
+- **Fait** : contrôles qualité bloquants `spark/batch/quality_controls.py` : tables requises + volumes, clés non nulles/uniques, `order_item_id`, prix/freight/paiements non négatifs et prix `price` positif, notes 1-5, orphelins commande/client/produit/vendeur, quarantaine bornée, sortie `QUALITY_STATUS=OK` / `QUALITY_STATUS=FAILED`. `gold` n'est pas ajouté car le job est absent ; streaming checks restent à couvrir.
+- **Testé** : `30 passed in 46.58s` après modifications (Python 3.11 + Java + PySpark) ; contrôle QC synthétique valide, DAG parsing/rendering, compilation Python 3.8 Spark, `docker compose config`, Caddy local/production syntax + local HTTP/HTTPS + `basic_auth`, Kafka `DESCRIBE`/`READ` + `WRITE_BLOCKED`, HDFS `READ` + `WRITE_BLOCKED`, Mongo `READ` + `WRITE_BLOCKED`. **Aucun run complet `datapulse_daily` n'a été exécuté** faute de données/flux requis et pour éviter un traitement lourd non demandé ; production HTTPS/domaine reste non déployé.
+- **Pas encore prêt** : production Metabase sur `datapulse.indicateurs`, streaming, gold, serving alimenté, déploiement HTTPS/domaine réel, Kerberos/TLS Kafka/HDFS production, rapport et vidéo.
 
 ## Commandes de vérification
 
@@ -85,6 +92,36 @@ python infra/metabase/provision_correcteur.py
 ```
 
 Le script exige `METABASE_CORRECTEUR_EMAIL` et `METABASE_CORRECTEUR_PASSWORD` ; il refuse toute valeur par défaut. Il passe le groupe All Users en lecture, crée l'utilisateur, vérifie la lecture du dashboard et vérifie que `PUT /api/dashboard/{id}` est refusé en 403. Le mot de passe local est dans `.env` (gitignoré) et doit être recopié dans l'annexe confidentielle, jamais dans Git.
+
+Provisionnement automatique des comptes correcteur infrastructure :
+- Kafka : `kafka-acl-init` crée `correcteur` (`KAFKA_CORRECTEUR_USER`, `KAFKA_CORRECTEUR_PASSWORD`) en SCRAM-SHA-256 et pose `READ` + `DESCRIBE` sur `$KAFKA_TOPIC`, `READ` sur le groupe `correcteur`; aucun `WRITE`. Le client SASL utilise `security.protocol=SASL_PLAINTEXT`, `sasl.mechanism=SCRAM-SHA-256`, `sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="correcteur" password="<annexe-confidentielle>";`, listener `kafka:9094`. Kafdrop reste un outil `admin`, non read-only `correcteur`.
+- HDFS : `hdfs-acl-init` applique `user:correcteur:r-x` récursivement et `default:user:correcteur:r-x` sur `/datalake`, `/datalake/bronze`, `/datalake/warehouse`. `dfs.permissions.enabled=true`. `correcteur` n'a pas `WRITE`; `HDFS_CORRECTEUR_USER` permet de renommer le principal. HDFS reste en authentification simple locale, pas Kerberos.
+- MongoDB : `mongo-init` crée/met à jour `MONGO_CORRECTEUR_USER` (`correcteur`) avec le rôle `read` sur `MONGO_CORRECTEUR_DB` (`datapulse`), mot de passe `MONGO_CORRECTEUR_PASSWORD`; aucune écriture. Connexion locale : `mongodb://correcteur:<annexe-confidentielle>@localhost:27017/datapulse?authSource=datapulse`.
+
+Charger `.env`, puis tester sans imprimer les secrets. `infra/kafka/test_correcteur.sh` vérifie `KAFKA_CORRECTEUR_DESCRIBE=OK`, `KAFKA_CORRECTEUR_READ_ALLOWED`, `KAFKA_CORRECTEUR_WRITE_BLOCKED=OK`. `infra/mongo/init/check_correcteur.js` vérifie lecture + `MONGO_WRITE_BLOCKED=OK`. HDFS test : `hdfs dfs -ls` en lecture puis `hdfs dfs -touchz /datalake/.acl-denied` doit échouer pour `correcteur`.
+
+```bash
+# Kafka
+docker cp infra/kafka/test_correcteur.sh kafka:/tmp/test_correcteur.sh
+docker exec kafka sh /tmp/test_correcteur.sh "${KAFKA_CORRECTEUR_USER:-correcteur}" "$KAFKA_CORRECTEUR_PASSWORD" "${KAFKA_TOPIC:-datapulse_events}"
+docker exec kafka rm -f /tmp/test_correcteur.sh
+
+# HDFS
+docker exec -e HADOOP_USER_NAME="${HDFS_CORRECTEUR_USER:-correcteur}" namenode hdfs dfs -ls /datalake
+docker exec -e HADOOP_USER_NAME="${HDFS_CORRECTEUR_USER:-correcteur}" namenode hdfs dfs -touchz /datalake/.acl-denied  # doit échouer
+docker exec -e HADOOP_USER_NAME=spark namenode hdfs dfs -getfacl -R /datalake
+
+# MongoDB
+docker cp infra/mongo/init/check_correcteur.js mongo:/tmp/check_correcteur.js
+docker exec mongo mongosh --quiet --host 127.0.0.1 \
+  --username "${MONGO_CORRECTEUR_USER:-correcteur}" \
+  --password "$MONGO_CORRECTEUR_PASSWORD" \
+  --authenticationDatabase "${MONGO_CORRECTEUR_DB:-datapulse}" \
+  /tmp/check_correcteur.js
+docker exec mongo rm -f /tmp/check_correcteur.js
+```
+
+Test proxy local : `401` sans identifiants, `200` avec `admin` ou `correcteur` (mot de passe `PROXY_*_PASSWORD`, lire `.env`, ne pas le coller dans les logs). Les ports directs restent liés à `127.0.0.1`.
 
 Lancer les tests dans l'environnement conforme Python 3.11 + Java 17 (ou `make test-docker`) :
 
@@ -321,16 +358,16 @@ Résultat attendu pour `verify.sh` : `SERVING_DOCUMENT_COUNT` > 0, `SERVING_FRES
 | Exigence PDF | Fichiers | État |
 |---|---|---|
 | Étape 1 ingestion batch | `ingestion/olist/download_olist.py`, `spark/batch/olist_to_bronze.py`, `spark/batch/generate_synth_history.py`, `sql/ddl/01_bronze_olist.sql` | **Partiel**, travail Omar ; DAG chaîné pendant Ablaye |
-| Étape 2 Kafka | `infra/kafka/compose.yml`, `infra/ingestion`, `ingestion/producer.py`, `verify.sh`, `KAFKA_TOPIC`, `KAFKA_LAST_MESSAGE_STATUS`, `KAFKA_STATUS` | **Producer + infra + verify** ; topic `datapulse_events` créé avec 3 partitions, clé `session_id`, producer permanent 20 evt/s, 0 erreur, PII masquée ; ACL/correcteur Kafka restant |
+| Étape 2 Kafka | `infra/kafka/compose.yml`, `infra/ingestion`, `ingestion/producer.py`, `verify.sh`, `KAFKA_TOPIC`, `KAFKA_LAST_MESSAGE_STATUS`, `KAFKA_STATUS`, `infra/kafka/test_correcteur.sh` | **Producer + infra + verify + correcteur SASL/SCRAM read-only** ; topic `datapulse_events` créé avec 3 partitions, clé `session_id`, producer permanent 20 evt/s, PII masquée ; données Kafka persistées sur `kafka_data`, production SASL_SSL/ACL renforcé restant |
 | Étape 3 lakehouse | `infra/spark/spark-defaults.conf`, `sql/ddl/01_bronze_olist.sql`, `sql/ddl/02_silver.sql`, `spark/batch/bronze_to_silver.py`, `sql/ddl`, `spark/batch` | **Bronze + silver**, gold Omar restant ; catalogue `lakehouse`, zones, partitionnement, time travel, schema evolution gold à démontrer |
 | Étape 4 batch | `spark/batch/bronze_to_silver.py`, `spark/batch`, `sql`, `mapreduce`, `tests` | **Partiel**, silver + tests ; gold, 5 requêtes, MapReduce/Spark restants |
 | Étape 5 streaming | `infra/kafka`, `spark/streaming`, `serving`, `dashboard`, `verify.sh` | **Verify streaming**, job Structured Streaming Mouhamed restant ; watermark, checkpoint, 3 indicateurs + 2 croisés |
-| Étape 6 restitution | `infra/mongo/compose.yml`, `serving`, `dashboard`, `infra/proxy`, `infra/metabase/provision_dashboard.py`, `infra/metabase/provision_correcteur.py`, `dashboard/datapulse_t4_metabase_dashboard.json` | **Dashboard + infra + proxy local**, compte `correcteur` lecture seule provisionné ; modèle `indicateurs`, loader Mouhamed, clés/index, données restant |
-| Étape 7 orchestration | `infra/airflow/compose.yml`, `airflow/dags/hello_datapulse.py`, `verify.sh`, `GRADING.md` | **Infra + verify**, `hello_datapulse` exemple seulement ; `datapulse_daily`, QC, retries, alertes, backfill, streaming check restants |
+| Étape 6 restitution | `infra/mongo/compose.yml`, `infra/mongo/init`, `serving`, `dashboard`, `infra/proxy`, `infra/metabase/provision_dashboard.py`, `infra/metabase/provision_correcteur.py`, `dashboard/datapulse_t4_metabase_dashboard.json` | **Dashboard + infra + proxy local + correcteur**, Metabase + Airflow + Mongo `correcteur` lecture seule provisionné ; modèle `indicateurs`, loader Mouhamed, clés/index, données restant |
+| Étape 7 orchestration | `infra/airflow/compose.yml`, `airflow/dags/hello_datapulse.py`, `airflow/dags/datapulse_daily.py`, `spark/batch/quality_controls.py`, `verify.sh`, `GRADING.md` | **Infra + verify + `datapulse_daily` + QC + retries** ; `hello_datapulse` conservé ; `gold`, alertes, backfill généralisé, streaming check, run réel `datapulse_daily` restants |
 | Étape 8 visualisation | `infra/metabase`, `dashboard`, `dashboard/live.html`, `dashboard/datapulse_t4_metabase_dashboard.json`, `infra/metabase/provision_dashboard.py`, `infra/metabase/provision_correcteur.py`, `infra/proxy` | **Dashboard 8 + live 60 s + proxy + `correcteur`**, données serving + production restantes |
 | Étape 9 vérification | `verify.sh`, `tests`, `Makefile`, `GRADING.md`, `.github/workflows/ci.yml`, `.github/workflows/ci-cd.yml`, `.github/workflows/pr-rules.yml`, `requirements-dev.txt` | **Verify + GRADING**, **30 tests `pytest` `30 passed`** en Python 3.11 + Java 17, Shellcheck `verify.sh`, `docker compose config`, `verify.sh` réel local **56 s** avec producer et proxy ; contrôles gold/streaming + QC DAG restants ; `.github/workflows/ci-cd.yml` et `.github/workflows/pr-rules.yml` **non trackés** ; CI à relire/committer |
-| Qualité automatique | `tests/test_bronze_to_silver.py`, `tests/test_olist_to_bronze.py`, `tests/test_generate_synth_history.py`, `tests/test_ingestion_olist.py`, `airflow/dags` | Tests existants ; **3 QC Airflow** clés uniques + non-null + fraîcheur restantes ; pseudonymisation testée silver |
-| Déploiement | `docker-compose.yml`, `infra`, `.env.example`, `.gitignore`, `README.md`, `.github/workflows/ci-cd.yml`, `infra/proxy`, `GRADING.md`, `verify.sh` | **Reproductibilité partielle** ; producer permanent et proxy local Caddy opérationnels ; hébergement, domaine, HTTPS production + Let's Encrypt, auth toutes interfaces, read-only Kafka/HDFS/Mongo, secrets scan, `docker stats`, rollback, J→J+30 restants |
+| Qualité automatique | `tests/test_bronze_to_silver.py`, `tests/test_olist_to_bronze.py`, `tests/test_generate_synth_history.py`, `tests/test_ingestion_olist.py`, `airflow/dags`, `spark/batch/quality_controls.py` | Tests existants + `quality_controls` clés uniques/non-null, références, valeurs, quarantaine testés ; fraîcheur `_processed_at`, `_ingest_date`, `_run_date` restante ; pseudonymisation testée silver |
+| Déploiement | `docker-compose.yml`, `infra`, `.env.example`, `.gitignore`, `README.md`, `.github/workflows/ci-cd.yml`, `infra/proxy`, `GRADING.md`, `verify.sh` | **Reproductibilité partielle** ; producer permanent, proxy local Caddy HTTP/HTTPS + `basic_auth`, correcteur Kafka/HDFS/Mongo + read-only testés ; hébergement, domaine, HTTPS production + Let's Encrypt, Kerberos/TLS Kafka/HDFS production, Spark read-only, secrets scan, `docker stats`, rollback, J→J+30 restants |
 | Rapport | `GRADING.md`, `README.md`, PDF professeur | **GRADING** ; rapport `BigData_G<n>_T4_Rapport.pdf` 25-36 pages, annexes A-E, `BigData_G<n>_Identifiants.pdf`, tableau répartition signé restants |
 | Vidéo | `dashboard`, `verify.sh` | **Absente** ; vidéo 8-10 min, event source→Kafka→gold/Mongo→Metabase + verify + `verify.sh` output restante |
 | Licences / données personnelles | `README.md`, `ingestion/olist/download_olist.py`, `spark/batch/generate_synth_history.py`, `spark/batch/bronze_to_silver.py`, `.gitignore` | Olist CC BY-NC-SA à confirmer ; attribution + licences rapport ; hachage salé `customer_id`, `customer_unique_id` silver ; no clear ids dashboard ; loi sénégalaise n° 2008-12 à documenter |
@@ -345,5 +382,5 @@ Résultat attendu pour `verify.sh` : `SERVING_DOCUMENT_COUNT` > 0, `SERVING_FRES
 - `git clone`, `.env`, `docker compose up -d`, chargement données documenté, producer permanent, Airflow run `{{ ds }}`, rejeu d'une date passée, dashboard check, serving freshness check, `provision_correcteur.py` idempotent.
 - Aucun `.env`, mot de passe, clé, donnée personnelle ou secret dans Git.
 - `verify.sh`, `GRADING.md`, `dashboard/`, `infra/metabase/provision_dashboard.py`, `infra/metabase/provision_correcteur.py`, `infra/ingestion`, `infra/proxy`, `docker-compose.yml` sans modification des parties non attribuées.
-- Plateforme HTTPS accessible J→J+30 ; deux tentatives espacées de 24 h ; accès correcteur testé sur Metabase et à étendre à Kafka/HDFS/Mongo.
+- Plateforme HTTPS accessible J→J+30 ; deux tentatives espacées de 24 h ; accès correcteur testé localement sur Metabase, Airflow, proxy, Kafka, HDFS et Mongo ; production réelle restante.
 - Rapport + vidéo + identifiants confidentiels séparés + annexe E usage IA.

@@ -1,0 +1,99 @@
+{
+    auto_https disable_redirects
+}
+
+:8088 {
+    encode zstd gzip
+
+    handle /dashboard-live* {
+        header Content-Security-Policy "frame-ancestors 'self'"
+        root * /srv
+        rewrite * /live.html
+        file_server
+    }
+
+    handle {
+        header Content-Security-Policy "frame-ancestors 'self'"
+        reverse_proxy metabase:3000 {
+            header_down -X-Frame-Options
+            header_down -Strict-Transport-Security
+            header_down -Content-Security-Policy
+        }
+    }
+}
+
+:8082 {
+    encode zstd gzip
+    basic_auth {
+        admin __ADMIN_HASH__
+        correcteur __CORRECTEUR_HASH__
+    }
+    reverse_proxy spark-master:8080
+}
+
+:8083 {
+    encode zstd gzip
+    basic_auth {
+        admin __ADMIN_HASH__
+        correcteur __CORRECTEUR_HASH__
+    }
+    reverse_proxy namenode:9870
+}
+
+:8084 {
+    encode zstd gzip
+    basic_auth {
+        admin __ADMIN_HASH__
+    }
+    reverse_proxy kafdrop:9000
+}
+
+https://localhost:8443 {
+    tls internal
+    encode zstd gzip
+
+    handle /dashboard-live* {
+        header Content-Security-Policy "frame-ancestors 'self'"
+        root * /srv
+        rewrite * /live.html
+        file_server
+    }
+
+    handle {
+        header Content-Security-Policy "frame-ancestors 'self'"
+        reverse_proxy metabase:3000 {
+            header_down -X-Frame-Options
+            header_down -Strict-Transport-Security
+            header_down -Content-Security-Policy
+        }
+    }
+}
+
+https://localhost:8444 {
+    tls internal
+    encode zstd gzip
+    basic_auth {
+        admin __ADMIN_HASH__
+        correcteur __CORRECTEUR_HASH__
+    }
+    reverse_proxy spark-master:8080
+}
+
+https://localhost:8445 {
+    tls internal
+    encode zstd gzip
+    basic_auth {
+        admin __ADMIN_HASH__
+        correcteur __CORRECTEUR_HASH__
+    }
+    reverse_proxy namenode:9870
+}
+
+https://localhost:8446 {
+    tls internal
+    encode zstd gzip
+    basic_auth {
+        admin __ADMIN_HASH__
+    }
+    reverse_proxy kafdrop:9000
+}

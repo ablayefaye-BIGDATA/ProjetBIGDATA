@@ -6,7 +6,13 @@ services:
     user: root
     restart: unless-stopped
     mem_limit: 768m
-    command: ["bash", "-c", "[ -d /hadoop/dfs/name/current ] || hdfs namenode -format -force -nonInteractive; exec hdfs namenode"]
+    command:
+      - bash
+      - -c
+      - >-
+        useradd -m -s /bin/bash correcteur 2>/dev/null || true;
+        [ -d /hadoop/dfs/name/current ] || hdfs namenode -format -force -nonInteractive;
+        exec hdfs namenode
     env_file: ./config
     environment:
       HADOOP_HEAPSIZE_MAX: 512m
@@ -22,7 +28,12 @@ services:
     user: root
     restart: unless-stopped
     mem_limit: 768m
-    command: ["hdfs", "datanode"]
+    command:
+      - bash
+      - -c
+      - >-
+        useradd -m -s /bin/bash correcteur 2>/dev/null || true;
+        exec hdfs datanode
     env_file: ./config
     environment:
       HADOOP_HEAPSIZE_MAX: 512m
@@ -30,6 +41,34 @@ services:
       - namenode
     volumes:
       - datanode_data:/hadoop/dfs/data
+
+  hdfs-acl-init:
+    image: apache/hadoop:3.3.6
+    container_name: hdfs-acl-init
+    restart: "no"
+    mem_limit: 256m
+    depends_on:
+      - namenode
+    env_file: ./config
+    environment:
+      HADOOP_USER_NAME: root
+      HDFS_CORRECTEUR_USER: ${HDFS_CORRECTEUR_USER:-correcteur}
+    command:
+      - /bin/bash
+      - -c
+      - |
+        until hdfs dfs -ls / >/dev/null 2>&1; do
+          sleep 2
+        done
+        hdfs dfsadmin -safemode wait >/dev/null 2>&1 || true
+        hdfs dfs -mkdir -p /datalake
+        hdfs dfs -mkdir -p /datalake/bronze /datalake/warehouse
+        hdfs dfs -chown spark:supergroup /datalake/bronze /datalake/warehouse
+        hdfs dfs -setfacl -R -m "user:$${HDFS_CORRECTEUR_USER}:r-x" /datalake
+        hdfs dfs -setfacl -m "default:user:$${HDFS_CORRECTEUR_USER}:r-x" /datalake
+        hdfs dfs -setfacl -m "default:user:$${HDFS_CORRECTEUR_USER}:r-x" /datalake/bronze
+        hdfs dfs -setfacl -m "default:user:$${HDFS_CORRECTEUR_USER}:r-x" /datalake/warehouse
+        hdfs dfs -getfacl /datalake
 
 volumes:
   namenode_data:

@@ -176,10 +176,10 @@ if [[ "$KAFKA_UP" != "1" ]]; then
 elif ! run_limited 3 docker exec kafka test -x /opt/kafka/bin/kafka-topics.sh >/dev/null 2>&1; then
     note "KAFKA_STATUS=KAFKA_TOOLS_UNAVAILABLE"
 else
-    TOPICS="$(run_limited 4 docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list 2>/dev/null || true)"
+        TOPICS="$(run_limited 12 docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list 2>/dev/null || true)"
     if printf '%s\n' "$TOPICS" | sed '/^[[:space:]]*$/d' | grep -Fx "$KAFKA_TOPIC" >/dev/null 2>&1; then
         note "KAFKA_STATUS=TOPIC_EXISTS"
-        OFFSETS="$(run_limited 8 docker exec kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic "$KAFKA_TOPIC" 2>/dev/null || true)"
+        OFFSETS="$(run_limited 12 docker exec kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic "$KAFKA_TOPIC" 2>/dev/null || true)"
         LAST_FOUND=0
         LAST_BLOCK=""
         while IFS= read -r offset_line; do
