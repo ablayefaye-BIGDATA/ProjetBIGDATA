@@ -1,0 +1,19 @@
+services:
+  proxy:
+    image: caddy:2.8-alpine
+    container_name: proxy
+    restart: unless-stopped
+    mem_limit: 64m
+    depends_on:
+      - metabase
+    ports:
+      - "127.0.0.1:8088:8088"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../../dashboard:/srv:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

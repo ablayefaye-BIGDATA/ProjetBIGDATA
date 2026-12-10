@@ -1,0 +1,40 @@
+services:
+  kafka-init:
+    image: apache/kafka:3.8.0
+    container_name: kafka-init
+    restart: "no"
+    mem_limit: 256m
+    depends_on:
+      - kafka
+    environment:
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-datapulse_events}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list >/dev/null 2>&1; do
+          sleep 2
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 \
+          --create --if-not-exists --topic "$${KAFKA_TOPIC}" \
+          --partitions 3 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 \
+          --describe --topic "$${KAFKA_TOPIC}"
+
+  producer:
+    build:
+      context: ../..
+      dockerfile: infra/ingestion/Dockerfile
+    container_name: producer
+    restart: unless-stopped
+    mem_limit: 160m
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP: ${KAFKA_BOOTSTRAP:-kafka:9092}
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-datapulse_events}
+      EVENTS_PER_SECOND: ${PRODUCER_EVENTS_PER_SECOND:-20}
+      NB_CUSTOMERS: ${PRODUCER_NB_CUSTOMERS:-50000}
+      NB_PRODUCTS: ${PRODUCER_NB_PRODUCTS:-5000}
+    volumes:
+      - ../../ingestion:/app:ro

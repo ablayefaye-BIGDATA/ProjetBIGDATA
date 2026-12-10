@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="fr">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'">
+    <title>DataPulse T4 - Live 60s</title>
+    <style>
+        body { margin: 0; font-family: system-ui, sans-serif; background: #f6f8fb; color: #172033; }
+        header { padding: 0.75rem 1rem; background: #fff; border-bottom: 1px solid #d8dee9; }
+        h1 { margin: 0; font-size: 1rem; font-weight: 650; }
+        iframe { display: block; width: 100vw; height: calc(100vh - 48px); border: 0; background: #fff; }
+    </style>
+</head>
+<body>
+    <header><h1>DataPulse T4 - actualisation automatique 60 s</h1></header>
+    <iframe id="metabase" title="Tableau de bord DataPulse T4" loading="eager"></iframe>
+    <script>
+        const frame = document.getElementById("metabase");
+        const params = new URLSearchParams(window.location.search);
+        const fallback = new URL("/dashboard", window.location.origin).href;
+        const dashboardPath = /^\/dashboard(?:\/[0-9]+(?:-[a-z0-9-]+)?)?\/?$/i;
+
+        function safeDashboardUrl(rawValue) {
+            try {
+                const url = new URL(rawValue || "/dashboard", window.location.origin);
+                if (url.protocol !== "http:" && url.protocol !== "https:") {
+                    return fallback;
+                }
+                if (url.origin !== window.location.origin) {
+                    return fallback;
+                }
+                if (!dashboardPath.test(url.pathname)) {
+                    return fallback;
+                }
+                url.searchParams.set("refresh", "60");
+                return url.href;
+            } catch (error) {
+                return fallback;
+            }
+        }
+
+        frame.src = safeDashboardUrl(params.get("src") || "/dashboard");
+        window.setInterval(() => {
+            frame.src = frame.src;
+        }, 60000);
+    </script>
+</body>
+</html>
