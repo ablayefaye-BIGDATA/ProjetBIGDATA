@@ -344,8 +344,13 @@ def run(spark: SparkSession, catalog: str = CATALOG) -> None:
 
 
 def main() -> None:
-    argparse.ArgumentParser(description="Zone silver -> zone gold (schéma en étoile, indicateurs)").parse_args()
-    spark = SparkSession.builder.appName("silver-to-gold").getOrCreate()
+    parser = argparse.ArgumentParser(description="Zone silver -> zone gold (schéma en étoile, indicateurs)")
+    # Le gold est reconstruit en entier depuis silver : la date ne filtre rien, elle sert à tracer
+    # l'exécution (nom de l'application Spark) et à appeler tous les jobs de la même façon (DAG).
+    parser.add_argument("--date", help="date d'exécution AAAA-MM-JJ (traçabilité)")
+    args = parser.parse_args()
+    suffix = "-" + args.date if args.date else ""
+    spark = SparkSession.builder.appName("silver-to-gold" + suffix).getOrCreate()
     spark.conf.set("spark.sql.session.timeZone", "UTC")
     spark.conf.set("spark.sql.ansi.enabled", "false")
     try:
