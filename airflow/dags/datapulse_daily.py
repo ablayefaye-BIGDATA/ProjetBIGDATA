@@ -14,8 +14,8 @@ MONGO_PACKAGE = "--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.
 
 with DAG(
     "datapulse_daily",
-    description="Pipeline batch quotidien DataPulse : Olist, historique, silver, gold, contrôles qualité "
-    "et cartes batch du tableau de bord",
+    description="Pipeline batch quotidien DataPulse : Olist, historique, silver, gold, contrôles qualité, "
+    "cartes batch du tableau de bord et supervision du streaming",
     start_date=datetime(2026, 12, 1),
     schedule="@daily",
     catchup=False,
@@ -125,7 +125,17 @@ with DAG(
         ),
     )
 
+    streaming_health = BashOperator(
+        task_id="streaming_health",
+        bash_command=(
+            "set -euo pipefail\n"
+            "bash /opt/airflow/serving/check_serving_health.sh\n"
+        ),
+        env={"FRESHNESS_MAX_SECONDS": "{{ params.streaming_freshness_seconds }}"},
+        append_env=True,
+    )
+
     (
         download_olist >> bronze_olist >> synth_history >> bronze_synth >> silver
-        >> quality_controls >> gold >> quality_gold >> serving_batch
+        >> quality_controls >> gold >> quality_gold >> serving_batch >> streaming_health
     )
