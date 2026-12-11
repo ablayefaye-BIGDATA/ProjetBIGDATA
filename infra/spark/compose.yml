@@ -12,6 +12,7 @@ services:
       HADOOP_USER_NAME: spark
       # Sel de pseudonymisation des identifiants clients (bronze -> silver), lu par le driver.
       PSEUDONYMIZATION_SALT: ${PSEUDONYMIZATION_SALT}
+      MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongo:27017/?authSource=admin
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
