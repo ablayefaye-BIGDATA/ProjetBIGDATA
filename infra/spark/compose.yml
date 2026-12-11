@@ -18,7 +18,9 @@ services:
     volumes:
       - ../../spark:/opt/spark-apps
       - ../../sql:/opt/sql:ro  # requêtes analytiques et DDL, exécutés par spark/batch/run_sql.py
+      - ../../serving:/opt/spark-serving:ro
       - ./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
+
 
   spark-worker:
     image: apache/spark:3.5.3-python3
@@ -36,3 +38,34 @@ services:
       - spark-master
     volumes:
       - ../../spark:/opt/spark-apps
+
+  spark-streaming:
+    image: apache/spark:3.5.3-python3
+    container_name: spark-streaming
+    hostname: spark-streaming
+    restart: unless-stopped
+    mem_limit: 768m
+    depends_on:
+      - spark-master
+    environment:
+      HADOOP_USER_NAME: spark
+      PSEUDONYMIZATION_SALT: ${PSEUDONYMIZATION_SALT}
+      MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongo:27017/?authSource=admin
+      KAFKA_BOOTSTRAP: ${KAFKA_BOOTSTRAP:-kafka:9092}
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-datapulse_events}
+      STARTING_OFFSETS: latest
+      CHECKPOINT_ROOT: hdfs://namenode:8020/datalake/checkpoints/streaming
+      DDL_PATH: /opt/sql/ddl/04_streaming.sql
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        until (echo > /dev/tcp/spark-master/7077) 2>/dev/null; do sleep 2; done
+        exec /opt/spark/bin/spark-submit \
+          --master spark://spark-master:7077 \
+          --packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1,org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.mongodb.spark:mongo-spark-connector_2.12:10.4.0 \
+          --driver-memory 512m --executor-memory 768m --total-executor-cores 1 \
+          /opt/spark-apps/streaming/streaming_indicateurs.py
+    volumes:
+      - ../../spark:/opt/spark-apps:ro
+      - ../../sql:/opt/sql:ro
+      - ./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro

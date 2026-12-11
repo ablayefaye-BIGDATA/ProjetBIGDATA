@@ -188,13 +188,15 @@ def database_details() -> dict[str, Any]:
         "dbname": env("SERVING_DB", env("MONGO_SERVING_DB", "datapulse")),
         "ssl": env_bool("MONGO_SSL", False),
     }
-    user = env("MONGO_METABASE_USER", env("MONGO_USER", env("MONGO_INITDB_ROOT_USERNAME", "")))
-    password = env("MONGO_METABASE_PASSWORD", env("MONGO_PASSWORD", env("MONGO_INITDB_ROOT_PASSWORD", "")))
-    if user:
-        details["user"] = user
-        details["authdb"] = env("MONGO_AUTHDB", "admin")
-    if password:
-        details["pass"] = password
+    user = env("MONGO_METABASE_USER", env("MONGO_CORRECTEUR_USER", "correcteur"))
+    password = env("MONGO_METABASE_PASSWORD", env("MONGO_CORRECTEUR_PASSWORD", ""))
+    if not user or not password:
+        raise SystemExit(
+            "MONGO_METABASE_USER/MONGO_METABASE_PASSWORD (ou MONGO_CORRECTEUR_*) sont requis."
+        )
+    details["user"] = user
+    details["pass"] = password
+    details["authdb"] = env("MONGO_AUTHDB", details["dbname"])
     return details
 
 

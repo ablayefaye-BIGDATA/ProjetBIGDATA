@@ -34,6 +34,7 @@ def results(spark):
         "dim_geographie": inputs["dim_geographie"],
         "dim_vendeur": gold.build_dim_vendeur(sellers),
         "ref_part_categorie": gold.ref_part_categorie(inputs["fact"], inputs["dim_produit"]),
+        "serving_indicateurs_batch": gold.serving_indicateurs_batch(inputs["fact"], inputs["dim_produit"]),
     }
     for name, df in views.items():
         df.createOrReplaceTempView(f"test_gold_{name}")
@@ -61,3 +62,10 @@ def test_selected_results(results):
     assert logistics["SP"].taux_retard_pct == 100.0 and logistics["RJ"].delai_moyen_jours == 1.5
     sellers = query(results, 5)
     assert sellers[0].rang == 1 and sellers[0].part_region_pct == 100.0
+
+
+def test_dashboard_cards_match_star_schema(results):
+    """Requête 8 : les cartes batch publiées correspondent au recalcul depuis la table de faits."""
+    check = {r.indicateur_id: r for r in query(results, 8)}
+    assert (check["ca_par_categorie"].lignes_dashboard, check["ca_par_categorie"].ecarts) == (2, 0)
+    assert (check["commandes_par_heure"].lignes_recalculees, check["commandes_par_heure"].ecarts) == (3, 0)

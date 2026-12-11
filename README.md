@@ -98,11 +98,11 @@ Orchestration : Airflow (batch quotidien + supervision du streaming)
 | Dépôt GitHub et squelette | ✅ Fait | Arborescence imposée par le sujet, CI, modèle de `GRADING.md` |
 | Kafka (KRaft, 1 broker) + Kafdrop | ✅ Fait | `infra/kafka/compose.yml` |
 | HDFS (1 NameNode + 1 DataNode, réplication 1) | ✅ Fait | `infra/hadoop/compose.yml` |
-| Spark (1 master + 1 worker) | ✅ Fait | `infra/spark/compose.yml`, test d'écriture/lecture HDFS réussi |
+| Spark (1 master + 1 worker + streaming) | ✅ Fait | `infra/spark/compose.yml`, test d'écriture/lecture HDFS réussi, service `spark-streaming` |
 | Catalogue Iceberg (Hadoop) | 🔄 En cours | `infra/spark/spark-defaults.conf`, catalogue nommé `lakehouse` |
 | Airflow + PostgreSQL | ✅ Fait | Ablaye : `hello_datapulse` + `datapulse_daily`, contrôles qualité bloquants, retries ; run production à exécuter |
 | MongoDB + Metabase | ✅ Infra + dashboard | Ablaye : dashboard 8 cartes, correcteur lecture seule ; Mouhamed : données serving à alimenter |
-| Ingestion batch, jobs PySpark, schéma en étoile | 🔄 En cours | Omar : bronze, silver et gold (schéma en étoile, indicateurs 6 à 9, références 4 et 5, time travel) faits ; 7 requêtes SQL commentées et comparaison MapReduce / Spark faites |
+| Ingestion batch, jobs PySpark, schéma en étoile | ✅ Fait | Omar : bronze, silver et gold (schéma en étoile, indicateurs 6 à 9, références 4 et 5, cartes batch), time travel et évolution de schéma démontrés, 8 requêtes SQL, comparaison MapReduce / Spark, 107 contrôles qualité, chargement MongoDB ; documentation : [`docs/data_engineering.md`](docs/data_engineering.md) |
 | Producteur Kafka, streaming, restitution | 🔄 Partiel | Ablaye : intégration producer + topic 3 partitions + verify (code producer : Mouhamed) ; Mouhamed : streaming et restitution |
 | `verify.sh`, hébergement, HTTPS | 🔄 Partiel | Ablaye : `verify.sh`, proxy local Caddy, HTTPS interne + `basic_auth`, template production `infra/proxy/compose.prod.yml` ; domaine/production réel restant |
 
@@ -179,9 +179,11 @@ Cette table est mise à jour à chaque fusion dans `main`.
        /opt/spark-apps/batch/silver_to_gold.py
      ```
    - **Démonstration du time travel** (mise à jour erronée simulée, lecture `VERSION AS OF` / `TIMESTAMP AS OF`, retour arrière) : même commande avec `/opt/spark-apps/batch/demo_time_travel.py`.
-   - **Requêtes analytiques** (7 requêtes Spark SQL commentées sur le schéma en étoile, `sql/analyses/requetes_gold.sql`) : même commande avec `/opt/spark-apps/batch/run_sql.py /opt/sql/analyses/requetes_gold.sql` (le dossier `sql/` est monté sur `/opt/sql` ; recréer `spark-master` une fois avec `docker compose up -d spark-master`).
+   - **Démonstration de l'évolution de schéma** (`ALTER TABLE … ADD COLUMN`, élargissement de type, renommage, sans réécriture des fichiers ; ancien schéma relu par `VERSION AS OF`, sur la table `lakehouse.demo.ventes_evolution`) : même commande avec `/opt/spark-apps/batch/demo_schema_evolution.py`.
+   - **Requêtes analytiques** (8 requêtes Spark SQL commentées sur le schéma en étoile, dont un contrôle de cohérence des cartes du tableau de bord, `sql/analyses/requetes_gold.sql`) : même commande avec `/opt/spark-apps/batch/run_sql.py /opt/sql/analyses/requetes_gold.sql` (le dossier `sql/` est monté sur `/opt/sql` ; recréer `spark-master` une fois avec `docker compose up -d spark-master`).
    - **Comparaison MapReduce / Spark** (indicateur 6 calculé par 2 jobs Hadoop Streaming puis par Spark, résultats vérifiés identiques) : `bash mapreduce/run_comparison.sh 2026-12-07`. Résultats et analyse dans [`mapreduce/README.md`](mapreduce/README.md).
-   - **Contrôles qualité** (unicité des clés, colonnes obligatoires non nulles, fraîcheur, intégrité, quarantaine ; résultats dans `lakehouse.audit.controles_qualite`, code de sortie 1 en cas d'échec) : même commande `spark-submit` avec `/opt/spark-apps/batch/quality_checks.py --date 2026-12-07`. Enchaînement et commandes du DAG quotidien : [`spark/batch/README.md`](spark/batch/README.md).
+   - **Contrôles qualité** (107 contrôles : volume, unicité, non-nul, bornes, intégrité, fraîcheur, quarantaine ; résultats dans `lakehouse.audit.controles_qualite`, code de sortie 1 en cas d'échec) : même commande `spark-submit` avec `/opt/spark-apps/batch/quality_checks.py --date 2026-12-07 [--layer silver|gold]`.
+   - **Cartes batch → MongoDB** (`gold.serving_indicateurs_batch` copiée dans `datapulse.indicateurs`) : même commande avec `--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1,org.mongodb.spark:mongo-spark-connector_2.12:10.4.0 /opt/spark-apps/batch/load_serving_batch.py --date 2026-12-07`. Enchaînement et commandes du DAG quotidien : [`spark/batch/README.md`](spark/batch/README.md).
 6. Vérifier : `./verify.sh` puis `make test` (ou `make test-docker` si Python 3.11 + Java 17 ne sont pas installés localement)
 
 **Chaque membre fait tourner sa propre copie de la plateforme sur sa machine** : les données et les topics créés chez l'un ne sont pas visibles chez les autres. Seul le code est partagé, via GitHub.
@@ -196,6 +198,7 @@ Les interfaces ne sont ouvertes que sur `127.0.0.1` (votre machine). Les adresse
 | Kafdrop (interface Kafka) | http://localhost:8084 (proxy `admin`) ; http://localhost:9000 (direct local) | `kafka:9092` local admin ; `kafka:9094` correcteur SASL read-only |
 | HDFS NameNode | http://localhost:8083 (proxy `basic_auth`) ; http://localhost:9870 (direct local) | `hdfs://namenode:8020` |
 | Spark master | http://localhost:8082 (proxy `basic_auth`) ; http://localhost:8080 (direct local) | `spark://spark-master:7077` |
+| Spark streaming | n/a (logs `docker compose logs spark-streaming`) | `spark://spark-master:7077`, Kafka, HDFS, MongoDB |
 | Catalogue Iceberg | n/a | catalogue `lakehouse` (tables `lakehouse.bronze.*`, `lakehouse.silver.*`, `lakehouse.gold.*`) |
 | Airflow | http://localhost:8081 | n/a |
 | MongoDB | `localhost:27017` | `mongo:27017` |
@@ -242,28 +245,27 @@ docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 \
 
 ### Pipeline quotidien `datapulse_daily`
 
-DAG Airflow `datapulse_daily`, planification `@daily`, `catchup=False`, `max_active_runs=1`, retries 2, paused par défaut. Chaîne : `download_olist` → `bronze_olist` → `synth_history` → `bronze_synth` → `silver` → `quality_controls`. `synth_history` génère un historique synthétique additionnel (`replicas=8`) à partir d'Olist ; il ne remplace pas les données réelles. Les tâches Spark sont lancées via `docker exec spark-master` ; le socket Docker est monté dans Airflow (accès root-équivalent, à protéger en production).
+DAG Airflow `datapulse_daily`, planification `@daily`, `catchup=False`, `max_active_runs=1`, retries 2, paused par défaut. Chaîne : `download_olist` → `bronze_olist` → `synth_history` → `bronze_synth` → `silver` → `quality_controls` → `gold` → `quality_gold` → `serving_batch`. `synth_history` génère un historique synthétique additionnel (`replicas=8`) à partir d'Olist ; il ne remplace pas les données réelles. Les tâches Spark sont lancées via `docker exec spark-master` ; le socket Docker est monté dans Airflow (accès root-équivalent, à protéger en production).
 
-Contrôles bloquants (`spark/batch/quality_controls.py`, `QUALITY_STATUS=OK` / `QUALITY_STATUS=FAILED`) : tables `silver` présentes et non vides, clés métier non nulles/uniques, valeurs numériques et notes valides, références commande/client/produit/vendeur, taux de quarantaine `max_quarantine_ratio=0.10`. Le job ne corrige rien ; toute violation fait échouer la tâche `quality_controls`. `gold` n'est pas chaîné car le job `gold` n'existe pas encore.
+Contrôles bloquants (`spark/batch/quality_checks.py`, une seule implémentation, `QUALITY_STATUS=OK` / `QUALITY_STATUS=FAILED`) lancés deux fois : `--layer silver` (tâche `quality_controls`, avant le gold) puis `--layer gold` (tâche `quality_gold`, avant la publication) : tables présentes et non vides, clés métier non nulles/uniques, valeurs et notes dans leurs bornes, références commande/client/produit/vendeur et dimensions, fraîcheur, taux de quarantaine `max_quarantine_ratio=0.10`. Le job ne corrige rien ; toute violation fait échouer la tâche. `serving_batch` publie ensuite les cartes batch dans MongoDB. Détail : [`docs/data_engineering.md`](docs/data_engineering.md).
 
 ```bash
 docker exec airflow-scheduler airflow dags list-import-errors
 docker exec airflow-scheduler airflow dags show datapulse_daily
-docker exec airflow-scheduler airflow dags unpause datapulse_daily
 docker exec airflow-scheduler airflow dags trigger datapulse_daily
 ```
 
-Prérequis pour un run complet : accès Kaggle si nécessaire, données Olist téléchargeables, ressources Spark, disponibilité HDFS, `PSEUDONYMIZATION_SALT`, et tables/scripts `gold` si on étend la chaîne. Un run exige que les contrôles aient réellement des données à valider.
+Prérequis pour un run complet : accès Kaggle si nécessaire, données Olist téléchargeables, ressources Spark, disponibilité HDFS, `PSEUDONYMIZATION_SALT`, service `spark-streaming` démarré et producer actif. Un run exige que les contrôles aient réellement des données à valider.
 
 ### Mouhamed : temps réel et restitution
 1. ~~Producteur Kafka~~ **code Mouhamed, service intégré par Ablaye** : `ingestion/producer.py` + `infra/ingestion` (JSON, clé `session_id`, 3 partitions, 20 evt/s). Le producer tourne dans le réseau Docker.
-2. Écrire le job Spark Structured Streaming dans `spark/streaming/` : fenêtres temporelles, watermark, checkpoint. Il lit Kafka via le paquet `org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3` (option `--packages` de `spark-submit`).
-3. Définir le modèle de données MongoDB dans `serving/` à partir des requêtes du tableau de bord, puis alimenter `datapulse.indicateurs` pour les 8 cartes Metabase.
+2. ~~Écrire le job Spark Structured Streaming~~ **Fait** : `spark/streaming/streaming_indicateurs.py`, fenêtres, watermark, checkpoints HDFS et service permanent `spark-streaming`.
+3. ~~Définir le modèle MongoDB et alimenter `datapulse.indicateurs`~~ **Fait** : `serving/load_serving_batch.py` charge les cartes batch, `spark/streaming/streaming_indicateurs.py` publie le temps réel et `serving/check_serving_health.sh` supervise la fraîcheur.
 
 ### Ablaye : infrastructure et intégration
 Fait : Airflow + PostgreSQL (infra + `datapulse_daily` + contrôles qualité), MongoDB + Metabase (infra), dashboard 8 cartes, vue live, compte `correcteur` lecture seule, proxy local Caddy HTTP/HTTPS + authentification, `verify.sh`, `GRADING.md`.
 Correcteur supplémentaire : Kafka `correcteur` SASL/SCRAM read-only + ACL, HDFS `correcteur` ACL `r-x`, MongoDB `correcteur` rôle `read`, Metabase `correcteur` Viewer/read-only, Airflow `correcteur` Viewer. Spark n'a pas d'autorisation lecture seule backend.
-Restant : hébergement HTTPS/domaine réel, production Kafka SASL_SSL/mTLS + ACL renforcées, HDFS Kerberos/KDC ou Knox/Ranger + TLS, run complet `datapulse_daily`, gold/streaming/serving, relecture des pull requests.
+Restant : hébergement HTTPS/domaine réel, production Kafka SASL_SSL/mTLS + ACL renforcées, HDFS Kerberos/KDC ou Knox/Ranger + TLS, relecture des pull requests. (Run réel local de bout en bout déjà exécuté : `datapulse_daily` 2026-12-09 en `success`, 44 documents batch chargés, streaming 7/7 frais.)
 
 ## Règles de travail
 
