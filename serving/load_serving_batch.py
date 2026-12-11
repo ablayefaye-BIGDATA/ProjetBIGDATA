@@ -8,7 +8,7 @@ La table Iceberg contient les deux cartes historiques du tableau de bord :
 Le streaming écrit les indicateurs temps réel dans la même collection
 MongoDB (datapulse.indicateurs). Pour ne pas écraser ces documents, le
 chargeur ajoute une clé _id stable propre aux cartes batch :
-    indicateur_id|categorie ou indicateur_id|periode
+    indicateur_id|<rang formaté %02d>   (rang 1..20 pour ca_par_categorie, 1..24 pour commandes_par_heure)
 
 Il utilise le connecteur MongoDB Spark en mode replace + upsert : un second
 chargement met à jour les mêmes documents au lieu de les dupliquer.
@@ -34,6 +34,7 @@ DEFAULT_TABLE = "gold.serving_indicateurs_batch"
 DEFAULT_MONGO_DB = "datapulse"
 DEFAULT_MONGO_COLLECTION = "indicateurs"
 BATCH_INDICATORS = ("ca_par_categorie", "commandes_par_heure")
+EXPECTED_COUNTS = {"ca_par_categorie": 20, "commandes_par_heure": 24}
 REQUIRED_COLUMNS = (
     "indicateur_id",
     "nom",
@@ -63,10 +64,15 @@ def prepare_documents(df: DataFrame) -> DataFrame:
             F.concat_ws(
                 "|",
                 F.col("indicateur_id"),
-                F.coalesce(F.col("categorie"), F.col("periode"), F.lit("")),
+                F.lpad(F.col("rang").cast("string"), 2, "0"),
             ),
         )
     )
+
+
+def to_documents(df: DataFrame) -> DataFrame:
+    """Alias historique : prépare les documents batch (même transformation que prepare_documents)."""
+    return prepare_documents(df)
 
 
 def validate_indicators(df: DataFrame) -> None:
@@ -80,6 +86,25 @@ def validate_indicators(df: DataFrame) -> None:
     missing = set(BATCH_INDICATORS) - observed
     if missing:
         raise ValueError("Indicateurs batch absents : " + ", ".join(sorted(missing)))
+
+
+def check_counts(df: DataFrame) -> None:
+    """Exige exactement 20 lignes ca_par_categorie et 24 lignes commandes_par_heure.
+
+    Sortie en SystemExit (code non nul) si le volume est incomplet ou inattendu,
+    pour faire échouer la tâche Airflow avant tout chargement MongoDB.
+    """
+    observed = {
+        row["indicateur_id"]: row["n"]
+        for row in df.groupBy("indicateur_id").agg(F.count(F.lit(1)).alias("n")).collect()
+    }
+    if observed != EXPECTED_COUNTS:
+        sys.exit(
+            "Volumes batch inattendus : "
+            + ", ".join(f"{name}={observed.get(name, 0)}" for name in BATCH_INDICATORS)
+            + f" (attendu ca_par_categorie={EXPECTED_COUNTS['ca_par_categorie']}, "
+            f"commandes_par_heure={EXPECTED_COUNTS['commandes_par_heure']})"
+        )
 
 
 def write_mongo(df: DataFrame, uri: str, database: str, collection: str) -> None:
@@ -120,6 +145,7 @@ def main() -> None:
         full_name = f"{args.catalog}.{args.table}"
         documents = prepare_documents(spark.table(full_name))
         validate_indicators(documents)
+        check_counts(documents)
         count = documents.count()
         if count == 0:
             raise ValueError(f"{full_name} ne contient aucun document à charger.")
