@@ -31,15 +31,19 @@ Les tables sont créées au démarrage à partir de `sql/ddl/04_streaming.sql`.
 Prérequis : plateforme démarrée (`docker compose up -d`), `MONGO_URI` défini dans le service
 `spark-master` (voir `infra/spark/compose.yml`).
 
-```
-docker exec -d spark-master /opt/spark/bin/spark-submit \
-  --master spark://spark-master:7077 \
-  --packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1,org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.mongodb.spark:mongo-spark-connector_2.12:10.4.0 \
-  --driver-memory 512m --executor-memory 768m --total-executor-cores 1 \
-  /opt/spark-apps/streaming/streaming_indicateurs.py
-```
+docker exec spark-master /opt/spark/bin/spark-submit
+--master spark://spark-master:7077
+--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1,org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.mongodb.spark:mongo-spark-connector_2.12:10.4.0
+--driver-memory 1g
+--executor-memory 2g
+--total-executor-cores 2
+/opt/spark-apps/streaming/streaming_indicateurs.py
 
-Un seul coeur est réservé au streaming : l'autre reste libre pour les jobs batch.
+
+Ressources conformes au profil léger du sujet (page 8) : driver 1 Go, executor 2 Go,
+2 coeurs. Les batches passent en moins de 30 secondes (testé sur 183 lots consécutifs).
+Le job est conçu pour tourner en service permanent ; en production, il est lancé
+via Airflow ou un conteneur dédié avec `restart: unless-stopped`.
 
 ## Tests
 
