@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-for sub in ("spark/batch", "ingestion/olist"):
+for sub in ("spark/batch", "spark/streaming", "ingestion/olist", "serving"):
     sys.path.insert(0, str(ROOT / sub))
 
 # Les workers PySpark doivent utiliser le même interpréteur que les tests.

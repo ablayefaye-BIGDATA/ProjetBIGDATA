@@ -12,7 +12,7 @@ Identifiants réels : **annexe confidentielle du rapport**, jamais dans Git. Le 
 | Kafka UI (Kafdrop) | http://localhost:8084 (proxy `admin`) ; http://localhost:9000 (direct local) | https://kafka.<domaine> | `admin`, Kafdrop ; `correcteur`, lecture seule Kafka sur `kafka:9094`, pas Kafdrop admin ; Kafdrop local reste sur le listener interne protégé par Caddy | R3 |
 | Spark | http://localhost:8082 (proxy authentifié) ; http://localhost:8080 (direct local) | https://spark.<domaine> | `admin` / `correcteur`, accès proxy ; pas de lecture seule backend Spark ; ne pas exposer sans contrôle | R5 |
 | HDFS | http://localhost:8083 (proxy authentifié) ; http://localhost:9870 (direct local) | https://hdfs.<domaine>, non public par défaut | `correcteur`, lecture seule via ACL ; `admin` pour exploiter ; authentification web Caddy ; Kerberos/Ranger requis en production | R2, R4 |
-| MongoDB | `mongodb://localhost:27017`, non public en production | accès non exposé ; Metabase serveur utilise `mongo:27017` | `root` restreint ; `correcteur`, lecture seule `datapulse` ; `metabase`, lecture `datapulse.indicateurs` | R7, R9 |
+| MongoDB | `mongodb://localhost:27017`, non public en production | accès non exposé ; Metabase serveur utilise `mongo:27017` | `root` restreint ; `correcteur`, lecture seule `datapulse` (utilisé par Metabase) | R7, R9 |
 | API (bonus, non implémentée) | http://localhost:8000/api/health | https://<domaine>/api/health | `correcteur` ; route `/health` à créer | Bonus |
 
 Le proxy local Caddy (`infra/proxy`) écoute en HTTP sur `127.0.0.1:8088`, sert `/dashboard-live`, route `/dashboard*` vers Metabase et remplace `X-Frame-Options` par `frame-ancestors 'self'` (en-tête HTTP CSP `frame-ancestors 'self'`). Les interfaces sans authentification backend sont protégées par `basic_auth` (`admin` / `correcteur`, hashes générés au démarrage) derrière Caddy ; Kafdrop expose la clé `admin`, tandis que `correcteur` Kafka est un principal SASL/SCRAM read-only, pas un utilisateur Kafdrop read-only.
@@ -34,12 +34,11 @@ Limites honnêtes : Kafka `SASL_PLAINTEXT` + ACL `correcteur` est une démonstra
 - **Testé** : producer réel : topic `datapulse_events` à 3 partitions, 20 événements/s, 0 erreur ; `verify.sh` lit un message par partition et masque `session_id`/`customer_id` en `[REDACTED]`.
 - **Testé** : `verify.sh`, `bash -n`, **Shellcheck**, `docker compose config`, exécution réelle locale avec producer et proxy ; timeout `999` plafonné à `110` ; document serving frais testé séparément (`SERVING_LATEST_VALUE=123.45`, `SERVING_FRESH=true`) mais la collection réelle est encore vide.
 - **Testé** : compte `correcteur` : dashboard lisible (`CORRECTEUR_DASHBOARD_READ=OK`), écriture refusée (`CORRECTEUR_WRITE_BLOCKED=OK`), `can_write=false`, non administrateur. Proxy : `/dashboard/2` sans `X-Frame-Options`, CSP `frame-ancestors 'self'` ; `/dashboard-live` répond en 200.
-- **Testé** : environnement propre Linux Python 3.11 + Java 17, `pip install -r requirements-dev.txt`, `pytest tests/` : **30 passed in 49.32s** ; `docker stats` local : environ **4,3 GiB** au total, sous le budget de 11 Go.
-- **Fait** : DAG `datapulse_daily` (`airflow/dags/datapulse_daily.py`) : `download_olist` → `bronze_olist` → `synth_history` → `bronze_synth` → `silver` → `quality_controls`, retries, `catchup=False`, `max_active_runs=1`, `@daily`, `replicas=8`, `max_quarantine_ratio=0.10`. Tâches Spark exécutées par `docker exec spark-master` grâce au socket Docker monté uniquement dans `airflow-scheduler`, `DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)`, accès root-équivalent à remplacer par un worker Spark/cluster ou un socket proxy restreint en production ; `airflow-init` / `airflow-webserver` n'ont pas le socket, DAGs montés en lecture seule. `schedule` reste pausé par défaut.
-- **Fait** : contrôles qualité bloquants `spark/batch/quality_controls.py` : tables requises + volumes, clés non nulles/uniques, `order_item_id`, prix/freight/paiements non négatifs et prix `price` positif, notes 1-5, orphelins commande/client/produit/vendeur, quarantaine bornée, sortie `QUALITY_STATUS=OK` / `QUALITY_STATUS=FAILED`. `gold` n'est pas ajouté car le job est absent ; streaming checks restent à couvrir.
-- **Fait** (finalisation Data Engineering) : `quality_controls.py` fusionné dans `spark/batch/quality_checks.py` (une seule implémentation, `--layer silver|gold`, `--max-quarantine-ratio` conservé, sortie `QUALITY_STATUS`) ; DAG complété : `silver` → `quality_controls` → `gold` → `quality_gold` → `serving_batch` (`load_serving_batch.py`, connecteur MongoDB, `_id` stables, upsert).
-- **Testé** : `30 passed in 46.58s` après modifications (Python 3.11 + Java + PySpark) ; contrôle QC synthétique valide, DAG parsing/rendering, compilation Python 3.8 Spark, `docker compose config`, Caddy local/production syntax + local HTTP/HTTPS + `basic_auth`, Kafka `DESCRIBE`/`READ` + `WRITE_BLOCKED`, HDFS `READ` + `WRITE_BLOCKED`, Mongo `READ` + `WRITE_BLOCKED`. **Aucun run complet `datapulse_daily` n'a été exécuté** faute de données/flux requis et pour éviter un traitement lourd non demandé ; production HTTPS/domaine reste non déployé.
-- **Pas encore prêt** : production Metabase sur `datapulse.indicateurs`, streaming, gold, serving alimenté, déploiement HTTPS/domaine réel, Kerberos/TLS Kafka/HDFS production, rapport et vidéo.
+- **Testé** : environnement propre Linux Python 3.11 + Java 17, `pip install -r requirements-dev.txt`, `pytest tests/` : **71 passed in 99.05s** ; `docker stats` local : environ **4,3 GiB** au total, sous le budget de 11 Go.
+- **Fait** : DAG `datapulse_daily` (`airflow/dags/datapulse_daily.py`) : `download_olist` → `bronze_olist` → `synth_history` → `bronze_synth` → `silver` → `quality_controls` → `gold` → `quality_checks` → `load_serving_batch` → `streaming_health`, retries, `catchup=False`, `max_active_runs=1`, `@daily`, `replicas=8`, `max_quarantine_ratio=0.10`, `max_quarantine_rate=0.01`, `max_age_hours=24`, `streaming_freshness_seconds=300`. Tâches Spark exécutées par `docker exec spark-master` grâce au socket Docker monté uniquement dans `airflow-scheduler`, `DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)`, accès root-équivalent à remplacer par un worker Spark/cluster ou un socket proxy restreint en production ; `airflow-init` / `airflow-webserver` n'ont pas le socket, DAGs montés en lecture seule ; l'image `infra/airflow/Dockerfile` installe le client Docker. `schedule` est actif par défaut (`is_paused_upon_creation=False`).
+- **Fait** : contrôles qualité bloquants `spark/batch/quality_controls.py` : tables requises + volumes, clés non nulles/uniques, `order_item_id`, prix/freight/paiements non négatifs et prix `price` positif, notes 1-5, orphelins commande/client/produit/vendeur, quarantaine bornée, sortie `QUALITY_STATUS=OK` / `QUALITY_STATUS=FAILED`. `gold` et `quality_checks` sont maintenant chaînés ; `streaming_health` vérifie le conteneur et la fraîcheur des sept indicateurs temps réel.
+- **Testé** : `71 passed in 99.05s` après modifications (Python 3.11 + Java 17 + PySpark), dont les 6 tests serving ; contrôle QC synthétique valide, DAG parsing/rendering, compilation Python 3.8 Spark, `docker compose config`, Caddy local/production syntax + local HTTP/HTTPS + `basic_auth`, Kafka `DESCRIBE`/`READ` + `WRITE_BLOCKED`, HDFS `READ` + `WRITE_BLOCKED`, Mongo `READ` + `WRITE_BLOCKED`. **Run réel local complet `datapulse_daily` exécuté avec succès** le 2026-12-11 pour la date logique 2026-12-09 (toutes les tâches en `success`, après correction du paquet Iceberg dans `--packages` du loader : `--packages` remplace `spark.jars.packages` de `spark-defaults.conf`, le runtime Iceberg doit donc être réinclure avec le connecteur MongoDB) ; production HTTPS/domaine reste non déployé.
+- **Pas encore testé en exécution réelle** : déploiement HTTPS/domaine réel, Kerberos/TLS Kafka/HDFS production, rapport et vidéo. Le run local complet `datapulse_daily` (2026-12-09), le streaming continu (7 indicateurs temps réel frais) et le chargement serving batch (44 documents) ont été exécutés et validés localement.
 
 ## Commandes de vérification
 
@@ -84,7 +83,7 @@ Provisionner le tableau de bord après création de `datapulse.indicateurs` :
 python infra/metabase/provision_dashboard.py
 ```
 
-Le script lit `METABASE_URL`, `METABASE_ADMIN_EMAIL`, `METABASE_ADMIN_PASSWORD`, `MONGO_*` et `SERVING_*` depuis l'environnement. Il refuse une URL `http://` hors `localhost`/`127.0.0.1`/`::1` ; la production doit être en HTTPS. Il masque les secrets et emails dans ses erreurs, conserve les cartes non gérées lors d'un re-provisionnement et échoue si le dashboard final ne contient pas exactement 8 cartes gérées.
+Le script lit `METABASE_URL`, `METABASE_ADMIN_EMAIL`, `METABASE_ADMIN_PASSWORD`, `MONGO_METABASE_*` (ou `MONGO_CORRECTEUR_*`), `MONGO_AUTHDB` et `SERVING_*` depuis l'environnement ; il ne retombe jamais sur le compte root MongoDB. Il refuse une URL `http://` hors `localhost`/`127.0.0.1`/`::1` ; la production doit être en HTTPS. Il masque les secrets et emails dans ses erreurs, conserve les cartes non gérées lors d'un re-provisionnement et échoue si le dashboard final ne contient pas exactement 8 cartes gérées.
 
 Provisionner le compte `correcteur` Metabase en lecture seule :
 
@@ -152,9 +151,9 @@ METABASE_DATABASE_NAME=DataPulse MongoDB
 DASHBOARD_NAME=DataPulse T4 - Commerce en ligne
 MONGO_HOST=mongo
 MONGO_PORT=27017
-MONGO_METABASE_USER=<utilisateur-metabase-lecture-seule>
+MONGO_METABASE_USER=correcteur
 MONGO_METABASE_PASSWORD=<annexe-confidentielle>
-MONGO_AUTHDB=admin
+MONGO_AUTHDB=datapulse
 SERVING_DB=datapulse
 SERVING_COLLECTION=indicateurs
 SERVING_FRESHNESS_FIELD=updated_at
@@ -210,7 +209,7 @@ Correspondance explicitement exigée par le PDF T4 : `ca_derniere_heure_vs_histo
 
 ## Dernière sortie de `verify.sh`
 
-Sortie observée **en local**, instance sans données projet ; `bronze.smoke` est un reliquat de smoke test, pas une table Olist ; `SERVICES_RUNNING=13` correspond aux services actifs, `airflow-init` et `kafka-init` étant des conteneurs one-shot terminés parmi `SERVICES_CONFIGURED=15`. Le producer et le proxy sont actifs. Cette sortie **n'est pas** une preuve production ni un run `datapulse_daily`.
+Sortie observée **en local**, instance sans données projet ; `bronze.smoke` est un reliquat de smoke test, pas une table Olist ; `SERVICES_RUNNING=13` correspond aux services actifs, `airflow-init` et `kafka-init` étant des conteneurs one-shot terminés parmi `SERVICES_CONFIGURED=15`. Le producer et le proxy sont actifs. Cette sortie **n'est pas** une preuve production ni un run `datapulse_daily`. **Mise à jour post-run du 2026-12-11T21:32:04Z (61 s)** après le run réel `datapulse_daily` 2026-12-09 en `success` : `BRONZE_TOTAL=7173974`, `SILVER_TOTAL=5343321`, `GOLD_TOTAL=1137038`, `SERVING_LIVE_INDICATORS=7`, `SERVING_LIVE_MISSING=none`, `SERVING_LIVE_STATUS=OK`, `SERVING_BATCH_DOCUMENT_COUNT=44`, `SERVING_BATCH_STATUS=OK`, `SERVING_FRESH=true`.
 
 Horodatage : `2026-12-10T02:47:21Z`, fin `2026-12-10T02:48:17Z`, durée observée `56 s`, limite interne `110 s` (plafonnée), exigence `< 120 s`. La sortie complète `docker compose ps`, les logs Spark et la sortie production restent à joindre en annexe C du rapport.
 
@@ -352,7 +351,7 @@ db.indicateurs.aggregate([
 ])
 ```
 
-Résultat attendu pour `verify.sh` : `SERVING_DOCUMENT_COUNT` > 0, `SERVING_FRESHNESS_STATUS=OK`, `SERVING_FRESH=true`, `SERVING_AGE_SECONDS` ≥ 0 et ≤ `FRESHNESS_MAX_SECONDS` (recommandé ≤ 60 pour les indicateurs temps réel, ≤ 300 pour verify.sh), `SERVING_LATEST_AT`, `SERVING_LATEST_VALUE` numérique issu de `valeur`, donnée de moins de 5 minutes dans la vue Metabase live 60 s. `STALE`, `INVALID_DATE`, `FUTURE_TIMESTAMP`, `MISSING_FIELD`, `EMPTY` et `UNKNOWN` ne valent pas `SERVING_FRESH=true`. **Contrepartie exacte à confirmer avec Mouhamed.**
+Résultat attendu pour `verify.sh` : `SERVING_DOCUMENT_COUNT` > 0, `SERVING_LIVE_DOCUMENT_COUNT` > 0, `SERVING_LIVE_INDICATORS` = 7, `SERVING_LIVE_MISSING=none`, `SERVING_LIVE_STATUS=OK`, `SERVING_BATCH_DOCUMENT_COUNT` = 44, `SERVING_BATCH_STATUS=OK`, `SERVING_FRESHNESS_STATUS=OK`, `SERVING_FRESH=true`, `SERVING_AGE_SECONDS` ≥ 0 et ≤ `FRESHNESS_MAX_SECONDS` (300 par défaut), `SERVING_LATEST_AT`, `SERVING_LATEST_VALUE` numérique issu de `valeur`, donnée de moins de 5 minutes dans la vue Metabase live 60 s. `SERVING_FRESH` ne porte que sur les indicateurs temps réel : les documents batch ne peuvent plus masquer un streaming arrêté. `STALE`, `INVALID_DATE`, `FUTURE_TIMESTAMP`, `MISSING_FIELD`, `EMPTY` et `UNKNOWN` ne valent pas `SERVING_FRESH=true`.
 
 ## Où trouver chaque exigence
 
@@ -376,8 +375,8 @@ Résultat attendu pour `verify.sh` : `SERVING_DOCUMENT_COUNT` > 0, `SERVING_FRES
 
 ## Contrôles avant rendu
 
-- `./verify.sh` en moins de 2 minutes (**56 s** observées), sortie complète horodatée recopiée ci-dessus + annexe C.
-- `pytest tests/` (**30 passed**), shellcheck, `docker compose config`, scan secrets Gitleaks.
+- `./verify.sh` en moins de 2 minutes (**61 s** observées après le run complet), sortie complète horodatée recopiée ci-dessus + annexe C.
+- `pytest tests/` (**71 passed**), shellcheck, `docker compose config`, scan secrets Gitleaks.
 - `docker stats`, consommation totale < 11 Go en profil léger, production mesurée.
 - `docker compose down` puis `docker compose up -d` : topic recréé, producer relancé, proxy actif, données non effacées.
 - `git clone`, `.env`, `docker compose up -d`, chargement données documenté, producer permanent, Airflow run `{{ ds }}`, rejeu d'une date passée, dashboard check, serving freshness check, `provision_correcteur.py` idempotent.

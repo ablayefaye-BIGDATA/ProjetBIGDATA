@@ -19,7 +19,7 @@ with DAG(
     start_date=datetime(2026, 12, 1),
     schedule="@daily",
     catchup=False,
-    is_paused_upon_creation=True,
+    is_paused_upon_creation=False,
     max_active_runs=1,
     dagrun_timeout=timedelta(hours=3),
     default_args={
@@ -27,8 +27,14 @@ with DAG(
         "retry_delay": timedelta(minutes=5),
         "depends_on_past": False,
     },
-    params={"replicas": 8, "max_quarantine_ratio": 0.10},
-    tags=["datapulse", "batch", "qualite"],
+    params={
+        "replicas": 8,
+        "max_quarantine_ratio": 0.10,
+        "max_quarantine_rate": 0.01,
+        "max_age_hours": 24,
+        "streaming_freshness_seconds": 300,
+    },
+    tags=["datapulse", "batch", "gold", "qualite", "serving", "streaming"],
 ) as dag:
     download_olist = BashOperator(
         task_id="download_olist",

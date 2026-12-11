@@ -28,6 +28,8 @@ AIRFLOW_DAG_ID="${AIRFLOW_DAG_ID:-${DATAPULSE_DAG_ID:-}}"
 SERVING_DB="${SERVING_DB:-${MONGO_SERVING_DB:-datapulse}}"
 SERVING_COLLECTION="${SERVING_COLLECTION:-${MONGO_SERVING_COLLECTION:-indicateurs}}"
 SERVING_FRESHNESS_FIELD="${SERVING_FRESHNESS_FIELD:-updated_at}"
+SERVING_LIVE_IDS="${SERVING_LIVE_IDS:-ca_derniere_heure,commandes_par_minute,panier_moyen_direct,top_categories_direct,conversion_categorie_direct,ca_derniere_heure_vs_historique,conversion_categorie_direct_vs_historique}"
+SERVING_BATCH_EXPECTED="${SERVING_BATCH_EXPECTED:-44}"
 FRESHNESS_MAX_SECONDS="${FRESHNESS_MAX_SECONDS:-300}"
 SPARK_VERIFY_CONTAINER="${SPARK_VERIFY_CONTAINER:-spark-master}"
 SPARK_VERIFY_SCRIPT=""
@@ -381,6 +383,8 @@ section "5. Fraicheur de la restitution"
 note "SERVING_DB=$SERVING_DB"
 note "SERVING_COLLECTION=$SERVING_COLLECTION"
 note "SERVING_FRESHNESS_FIELD=$SERVING_FRESHNESS_FIELD"
+note "SERVING_LIVE_IDS=$SERVING_LIVE_IDS"
+note "SERVING_BATCH_EXPECTED=$SERVING_BATCH_EXPECTED"
 note "FRESHNESS_MAX_SECONDS=$FRESHNESS_MAX_SECONDS"
 
 MONGO_UP=0
@@ -398,15 +402,38 @@ else
 const collectionName = process.env.SERVING_COLLECTION || "indicateurs";
 const field = process.env.SERVING_FRESHNESS_FIELD || "updated_at";
 const maxAgeSeconds = Number(process.env.FRESHNESS_MAX_SECONDS || "300");
+const liveIds = (process.env.SERVING_LIVE_IDS || "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+const batchIds = ["ca_par_categorie", "commandes_par_heure"];
+const batchExpected = Number(process.env.SERVING_BATCH_EXPECTED || "44");
 const collection = db.getCollection(collectionName);
 const total = collection.countDocuments({});
 print("SERVING_DOCUMENT_COUNT=" + total);
-if (total === 0) {
+
+const liveFilter = { indicateur_id: { $in: liveIds } };
+const liveCount = collection.countDocuments(liveFilter);
+const livePresent = collection.distinct("indicateur_id", liveFilter).sort();
+const liveMissing = liveIds.filter((id) => !livePresent.includes(id));
+print("SERVING_LIVE_DOCUMENT_COUNT=" + liveCount);
+print("SERVING_LIVE_INDICATORS=" + livePresent.length);
+print("SERVING_LIVE_MISSING=" + (liveMissing.length ? liveMissing.join(",") : "none"));
+print("SERVING_LIVE_STATUS=" + (liveMissing.length ? "PARTIAL" : "OK"));
+
+const batchFilter = { indicateur_id: { $in: batchIds } };
+const batchCount = collection.countDocuments(batchFilter);
+const batchPresent = collection.distinct("indicateur_id", batchFilter).sort();
+print("SERVING_BATCH_DOCUMENT_COUNT=" + batchCount);
+print("SERVING_BATCH_INDICATORS=" + (batchPresent.length ? batchPresent.join(",") : "none"));
+print("SERVING_BATCH_EXPECTED=" + batchExpected);
+print("SERVING_BATCH_STATUS=" + (batchPresent.length === batchIds.length && batchCount >= batchExpected ? "OK" : "PARTIAL"));
+
+if (liveCount === 0) {
     print("SERVING_FRESHNESS_STATUS=EMPTY");
     print("SERVING_FRESH=false");
 } else {
-    const pipeline = [{ $sort: { [field]: -1 } }, { $limit: 1 }];
-    const latest = collection.aggregate(pipeline).toArray()[0];
+    const latest = collection.find(liveFilter).sort({ [field]: -1 }).limit(1).toArray()[0];
     if (!latest || latest[field] === undefined || latest[field] === null) {
         print("SERVING_FRESHNESS_STATUS=MISSING_FIELD");
         print("SERVING_FRESH=false");
@@ -428,7 +455,7 @@ if (total === 0) {
         print("SERVING_LATEST_VALUE=" + (typeof latest.valeur === "number" && Number.isFinite(latest.valeur) ? latest.valeur : "UNKNOWN"));
         print("SERVING_LATEST_AT=" + (validDate ? date.toISOString() : "UNKNOWN"));
         print("SERVING_AGE_SECONDS=" + (ageSeconds === null ? "UNKNOWN" : ageSeconds));
-        print("SERVING_FRESH=" + (ageSeconds !== null && ageSeconds >= 0 && ageSeconds <= maxAgeSeconds));
+        print("SERVING_FRESH=" + (liveMissing.length === 0 && ageSeconds !== null && ageSeconds >= 0 && ageSeconds <= maxAgeSeconds));
     }
 }
 JS
@@ -441,6 +468,8 @@ JS
         -e SERVING_DB="$SERVING_DB" \
         -e SERVING_COLLECTION="$SERVING_COLLECTION" \
         -e SERVING_FRESHNESS_FIELD="$SERVING_FRESHNESS_FIELD" \
+        -e SERVING_LIVE_IDS="$SERVING_LIVE_IDS" \
+        -e SERVING_BATCH_EXPECTED="$SERVING_BATCH_EXPECTED" \
         -e FRESHNESS_MAX_SECONDS="$FRESHNESS_MAX_SECONDS" \
         -e MONGO_JS="$MONGO_JS" \
         -e SHELL_BIN="$SHELL_BIN" \

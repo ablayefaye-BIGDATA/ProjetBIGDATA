@@ -1,5 +1,8 @@
 x-airflow-common: &airflow-common
-  image: apache/airflow:2.10.5
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: datapulse-airflow:2.10.5
   restart: unless-stopped
   environment: &airflow-env
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
@@ -11,6 +14,7 @@ x-airflow-common: &airflow-common
   volumes:
     - ../../airflow/dags:/opt/airflow/dags:ro
     - ../../ingestion:/opt/airflow/ingestion:ro
+    - ../../serving:/opt/airflow/serving:ro
     - airflow_logs:/opt/airflow/logs
   depends_on:
     postgres:
@@ -56,6 +60,7 @@ services:
         airflow users remove-role -u correcteur -r Op || true
         airflow users remove-role -u correcteur -r Public || true
         airflow users add-role -u correcteur -r Viewer || true
+        airflow dags unpause datapulse_daily || true
 
   airflow-webserver:
     <<: *airflow-common
@@ -76,6 +81,7 @@ services:
     volumes:
       - ../../airflow/dags:/opt/airflow/dags:ro
       - ../../ingestion:/opt/airflow/ingestion:ro
+      - ../../serving:/opt/airflow/serving:ro
       - /var/run/docker.sock:/var/run/docker.sock
       - airflow_logs:/opt/airflow/logs
     group_add:

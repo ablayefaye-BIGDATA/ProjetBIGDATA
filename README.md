@@ -98,7 +98,7 @@ Orchestration : Airflow (batch quotidien + supervision du streaming)
 | Dépôt GitHub et squelette | ✅ Fait | Arborescence imposée par le sujet, CI, modèle de `GRADING.md` |
 | Kafka (KRaft, 1 broker) + Kafdrop | ✅ Fait | `infra/kafka/compose.yml` |
 | HDFS (1 NameNode + 1 DataNode, réplication 1) | ✅ Fait | `infra/hadoop/compose.yml` |
-| Spark (1 master + 1 worker) | ✅ Fait | `infra/spark/compose.yml`, test d'écriture/lecture HDFS réussi |
+| Spark (1 master + 1 worker + streaming) | ✅ Fait | `infra/spark/compose.yml`, test d'écriture/lecture HDFS réussi, service `spark-streaming` |
 | Catalogue Iceberg (Hadoop) | 🔄 En cours | `infra/spark/spark-defaults.conf`, catalogue nommé `lakehouse` |
 | Airflow + PostgreSQL | ✅ Fait | Ablaye : `hello_datapulse` + `datapulse_daily`, contrôles qualité bloquants, retries ; run production à exécuter |
 | MongoDB + Metabase | ✅ Infra + dashboard | Ablaye : dashboard 8 cartes, correcteur lecture seule ; Mouhamed : données serving à alimenter |
@@ -198,6 +198,7 @@ Les interfaces ne sont ouvertes que sur `127.0.0.1` (votre machine). Les adresse
 | Kafdrop (interface Kafka) | http://localhost:8084 (proxy `admin`) ; http://localhost:9000 (direct local) | `kafka:9092` local admin ; `kafka:9094` correcteur SASL read-only |
 | HDFS NameNode | http://localhost:8083 (proxy `basic_auth`) ; http://localhost:9870 (direct local) | `hdfs://namenode:8020` |
 | Spark master | http://localhost:8082 (proxy `basic_auth`) ; http://localhost:8080 (direct local) | `spark://spark-master:7077` |
+| Spark streaming | n/a (logs `docker compose logs spark-streaming`) | `spark://spark-master:7077`, Kafka, HDFS, MongoDB |
 | Catalogue Iceberg | n/a | catalogue `lakehouse` (tables `lakehouse.bronze.*`, `lakehouse.silver.*`, `lakehouse.gold.*`) |
 | Airflow | http://localhost:8081 | n/a |
 | MongoDB | `localhost:27017` | `mongo:27017` |
@@ -251,21 +252,20 @@ Contrôles bloquants (`spark/batch/quality_checks.py`, une seule implémentation
 ```bash
 docker exec airflow-scheduler airflow dags list-import-errors
 docker exec airflow-scheduler airflow dags show datapulse_daily
-docker exec airflow-scheduler airflow dags unpause datapulse_daily
 docker exec airflow-scheduler airflow dags trigger datapulse_daily
 ```
 
-Prérequis pour un run complet : accès Kaggle si nécessaire, données Olist téléchargeables, ressources Spark, disponibilité HDFS, `PSEUDONYMIZATION_SALT`, et tables/scripts `gold` si on étend la chaîne. Un run exige que les contrôles aient réellement des données à valider.
+Prérequis pour un run complet : accès Kaggle si nécessaire, données Olist téléchargeables, ressources Spark, disponibilité HDFS, `PSEUDONYMIZATION_SALT`, service `spark-streaming` démarré et producer actif. Un run exige que les contrôles aient réellement des données à valider.
 
 ### Mouhamed : temps réel et restitution
 1. ~~Producteur Kafka~~ **code Mouhamed, service intégré par Ablaye** : `ingestion/producer.py` + `infra/ingestion` (JSON, clé `session_id`, 3 partitions, 20 evt/s). Le producer tourne dans le réseau Docker.
-2. Écrire le job Spark Structured Streaming dans `spark/streaming/` : fenêtres temporelles, watermark, checkpoint. Il lit Kafka via le paquet `org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3` (option `--packages` de `spark-submit`).
-3. Définir le modèle de données MongoDB dans `serving/` à partir des requêtes du tableau de bord, puis alimenter `datapulse.indicateurs` pour les 8 cartes Metabase.
+2. ~~Écrire le job Spark Structured Streaming~~ **Fait** : `spark/streaming/streaming_indicateurs.py`, fenêtres, watermark, checkpoints HDFS et service permanent `spark-streaming`.
+3. ~~Définir le modèle MongoDB et alimenter `datapulse.indicateurs`~~ **Fait** : `serving/load_serving_batch.py` charge les cartes batch, `spark/streaming/streaming_indicateurs.py` publie le temps réel et `serving/check_serving_health.sh` supervise la fraîcheur.
 
 ### Ablaye : infrastructure et intégration
 Fait : Airflow + PostgreSQL (infra + `datapulse_daily` + contrôles qualité), MongoDB + Metabase (infra), dashboard 8 cartes, vue live, compte `correcteur` lecture seule, proxy local Caddy HTTP/HTTPS + authentification, `verify.sh`, `GRADING.md`.
 Correcteur supplémentaire : Kafka `correcteur` SASL/SCRAM read-only + ACL, HDFS `correcteur` ACL `r-x`, MongoDB `correcteur` rôle `read`, Metabase `correcteur` Viewer/read-only, Airflow `correcteur` Viewer. Spark n'a pas d'autorisation lecture seule backend.
-Restant : hébergement HTTPS/domaine réel, production Kafka SASL_SSL/mTLS + ACL renforcées, HDFS Kerberos/KDC ou Knox/Ranger + TLS, run complet `datapulse_daily`, gold/streaming/serving, relecture des pull requests.
+Restant : hébergement HTTPS/domaine réel, production Kafka SASL_SSL/mTLS + ACL renforcées, HDFS Kerberos/KDC ou Knox/Ranger + TLS, relecture des pull requests. (Run réel local de bout en bout déjà exécuté : `datapulse_daily` 2026-12-09 en `success`, 44 documents batch chargés, streaming 7/7 frais.)
 
 ## Règles de travail
 
