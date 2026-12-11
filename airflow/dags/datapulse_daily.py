@@ -6,21 +6,16 @@ from airflow.operators.bash import BashOperator
 SPARK_SUBMIT = (
     "docker exec spark-master /opt/spark/bin/spark-submit "
     "--master spark://spark-master:7077 "
-    "--driver-memory 512m "
-    "--executor-memory 1g --total-executor-cores 1 "
+    "--driver-memory 512m --executor-memory 1g --total-executor-cores 1 "
 )
-ICEBERG_PACKAGE = "org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1"
-MONGO_PACKAGE = "org.mongodb.spark:mongo-spark-connector_2.12:10.4.0"
-# --packages remplace spark.jars.packages de spark-defaults.conf : il faut
-# donc réinclure le runtime Iceberg, sinon le catalogue lakehouse est introuvable.
-SERVING_PACKAGES = ICEBERG_PACKAGE + "," + MONGO_PACKAGE
+# --packages remplace spark.jars.packages de spark-defaults.conf : Iceberg doit y être redonné.
+# Connecteur MongoDB téléchargé au premier lancement, puis gardé dans le cache Ivy du conteneur.
+MONGO_PACKAGE = "--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1,org.mongodb.spark:mongo-spark-connector_2.12:10.4.0 "
 
 with DAG(
     "datapulse_daily",
-    description=(
-        "Pipeline batch quotidien DataPulse : Olist, historique, silver, gold, "
-        "contrôles, serving et supervision du streaming"
-    ),
+    description="Pipeline batch quotidien DataPulse : Olist, historique, silver, gold, contrôles qualité "
+    "et cartes batch du tableau de bord",
     start_date=datetime(2026, 12, 1),
     schedule="@daily",
     catchup=False,
@@ -88,12 +83,13 @@ with DAG(
         ),
     )
 
+    # Porte de qualité bloquante : le gold n'est calculé que sur un silver valide.
     quality_controls = BashOperator(
         task_id="quality_controls",
         bash_command=(
             "set -euo pipefail\n"
             + SPARK_SUBMIT
-            + "/opt/spark-apps/batch/quality_controls.py "
+            + "/opt/spark-apps/batch/quality_checks.py --layer silver "
             '--date {{ ds }} --max-quarantine-ratio "$MAX_QUARANTINE_RATIO"\n'
         ),
         env={"MAX_QUARANTINE_RATIO": "{{ params.max_quarantine_ratio }}"},
@@ -109,53 +105,27 @@ with DAG(
         ),
     )
 
-    quality_checks = BashOperator(
-        task_id="quality_checks",
+    quality_gold = BashOperator(
+        task_id="quality_gold",
         bash_command=(
             "set -euo pipefail\n"
             + SPARK_SUBMIT
-            + "/opt/spark-apps/batch/quality_checks.py "
-            '--date {{ ds }} --max-age-hours "$MAX_AGE_HOURS" '
-            '--max-quarantine-rate "$MAX_QUARANTINE_RATE"\n'
-        ),
-        env={
-            "MAX_AGE_HOURS": "{{ params.max_age_hours }}",
-            "MAX_QUARANTINE_RATE": "{{ params.max_quarantine_rate }}",
-        },
-        append_env=True,
-    )
-
-    load_serving_batch = BashOperator(
-        task_id="load_serving_batch",
-        bash_command=(
-            "set -euo pipefail\n"
-            "docker exec spark-master /opt/spark/bin/spark-submit "
-            "--master spark://spark-master:7077 "
-            "--packages " + SERVING_PACKAGES + " "
-            "--driver-memory 512m --executor-memory 768m --total-executor-cores 1 "
-            "/opt/spark-serving/load_serving_batch.py --date {{ ds }}\n"
+            + "/opt/spark-apps/batch/quality_checks.py --layer gold --date {{ ds }}\n"
         ),
     )
 
-    streaming_health = BashOperator(
-        task_id="streaming_health",
+    # Cartes batch du tableau de bord (ca_par_categorie, commandes_par_heure) -> MongoDB.
+    serving_batch = BashOperator(
+        task_id="serving_batch",
         bash_command=(
             "set -euo pipefail\n"
-            "bash /opt/airflow/serving/check_serving_health.sh\n"
+            + SPARK_SUBMIT
+            + MONGO_PACKAGE
+            + "/opt/spark-apps/batch/load_serving_batch.py --date {{ ds }}\n"
         ),
-        env={"FRESHNESS_MAX_SECONDS": "{{ params.streaming_freshness_seconds }}"},
-        append_env=True,
     )
 
     (
-        download_olist
-        >> bronze_olist
-        >> synth_history
-        >> bronze_synth
-        >> silver
-        >> quality_controls
-        >> gold
-        >> quality_checks
-        >> load_serving_batch
-        >> streaming_health
+        download_olist >> bronze_olist >> synth_history >> bronze_synth >> silver
+        >> quality_controls >> gold >> quality_gold >> serving_batch
     )

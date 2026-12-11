@@ -221,3 +221,48 @@ FROM lakehouse.gold.ref_part_categorie r
 LEFT JOIN part_synthetique s ON r.categorie = s.categorie
 ORDER BY r.part_ca DESC
 LIMIT 15;
+
+
+-- Requête 8 : cohérence des cartes batch du tableau de bord avec le schéma en étoile.
+-- Question : les documents publiés dans MongoDB (table serving_indicateurs_batch) disent-ils la même
+-- chose que la table de faits ? (attendu : 20 et 24 lignes de chaque côté, 0 écart)
+-- Technique : recalcul indépendant des 2 cartes depuis fait_ventes, dim_produit et dim_temps
+-- (réel + synthétique, ventes uniquement, comme les cartes), puis FULL OUTER JOIN sur le rang :
+-- une ligne absente d'un côté, une autre catégorie ou une valeur différente compte comme un écart.
+-- NB : la requête 2 (Pareto) porte sur le seul réel ; la carte « CA par catégorie » couvre tout
+-- l'historique, d'où des montants différents mais un classement très proche (cf. requête 7).
+WITH ca_categorie AS (
+  SELECT p.categorie, SUM(f.montant) AS ca
+  FROM lakehouse.gold.fait_ventes f
+  JOIN lakehouse.gold.dim_produit p ON f.produit_key = p.produit_key
+  WHERE f.est_vendue
+  GROUP BY p.categorie
+),
+commandes_heure AS (
+  SELECT t.heure, COUNT(DISTINCT f.order_id) AS nb_commandes
+  FROM lakehouse.gold.fait_ventes f
+  JOIN lakehouse.gold.dim_temps t ON f.temps_key = t.temps_key
+  WHERE f.est_vendue
+  GROUP BY t.heure
+),
+attendu AS (
+  SELECT 'ca_par_categorie' AS indicateur_id, rang, categorie, valeur
+  FROM (SELECT categorie, CAST(ca AS DOUBLE) AS valeur,
+               ROW_NUMBER() OVER (ORDER BY ca DESC, categorie) AS rang
+        FROM ca_categorie)
+  WHERE rang <= 20
+  UNION ALL
+  SELECT 'commandes_par_heure', heure + 1, CAST(NULL AS STRING), CAST(nb_commandes AS DOUBLE)
+  FROM commandes_heure
+)
+SELECT COALESCE(a.indicateur_id, s.indicateur_id)  AS indicateur_id,
+       COUNT(s.rang)                               AS lignes_dashboard,
+       COUNT(a.rang)                               AS lignes_recalculees,
+       SUM(CASE WHEN a.rang IS NULL OR s.rang IS NULL
+                  OR NOT (a.categorie <=> s.categorie)
+                  OR ABS(a.valeur - s.valeur) > 0.01 THEN 1 ELSE 0 END) AS ecarts
+FROM attendu a
+FULL OUTER JOIN lakehouse.gold.serving_indicateurs_batch s
+  ON a.indicateur_id = s.indicateur_id AND a.rang = s.rang
+GROUP BY COALESCE(a.indicateur_id, s.indicateur_id)
+ORDER BY indicateur_id;
