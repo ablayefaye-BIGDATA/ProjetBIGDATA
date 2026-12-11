@@ -8,7 +8,7 @@ une date passée ne crée pas de doublons.
 ## Enchaînement quotidien
 
 ```text
-telecharger_olist -> olist_vers_bronze -> bronze_vers_silver -> silver_vers_gold -> controles_qualite -> (restitution)
+download_olist -> bronze_olist -> synth_history -> bronze_synth -> bronze_to_silver -> quality_controls -> silver_to_gold -> quality_checks -> load_serving_batch -> streaming_health
 ```
 
 | # | Tâche | Conteneur | Commande | Durée mesurée* | Idempotence |
@@ -16,9 +16,11 @@ telecharger_olist -> olist_vers_bronze -> bronze_vers_silver -> silver_vers_gold
 | 1 | `telecharger_olist` | `airflow-scheduler` | `python /opt/airflow/ingestion/olist/download_olist.py --date {{ ds }}` | 3 s si les fichiers sont déjà en cache, sinon selon le réseau (téléchargement Kaggle) | dépôt HDFS `bronze/olist/date=…` remplacé ; rien n'est réécrit si le manifeste est identique |
 | 2 | `olist_vers_bronze` | `spark-master` | `spark-submit … olist_to_bronze.py --date {{ ds }} --source olist` | 37 s | partition `_ingest_date` remplacée (`overwritePartitions`) |
 | 3 | `bronze_vers_silver` | `spark-master` | `spark-submit … bronze_to_silver.py --date {{ ds }}` | 6 à 8 min | tables silver remplacées ; quarantaine remplacée pour `_run_date` |
-| 4 | `silver_vers_gold` | `spark-master` | `spark-submit … silver_to_gold.py --date {{ ds }}` | 2 min 06 à 2 min 24 | tables gold remplacées (un instantané Iceberg par exécution) |
-| 5 | `controles_qualite` | `spark-master` | `spark-submit … quality_checks.py --date {{ ds }}` | 1 min 33 (89 contrôles) | résultats remplacés pour `_run_date` |
-| 6 | restitution | – | chargement de `gold.serving_indicateurs_batch` -> MongoDB `datapulse.indicateurs` (voir ci-dessous) | – | documents batch remplacés |
+| 4 | `controles_silver` | `spark-master` | `spark-submit … quality_controls.py --date {{ ds }}` | – | résultats remplacés pour `_run_date` |
+| 5 | `silver_vers_gold` | `spark-master` | `spark-submit … silver_to_gold.py --date {{ ds }}` | 2 min 06 à 2 min 24 | tables gold remplacées (un instantané Iceberg par exécution) |
+| 6 | `controles_qualite` | `spark-master` | `spark-submit … quality_checks.py --date {{ ds }}` | 1 min 33 (89 contrôles) | résultats remplacés pour `_run_date` |
+| 7 | `chargement_serving` | `spark-master` (via `docker exec` depuis `airflow-scheduler`) | `spark-submit --packages <iceberg>,<mongo> /opt/spark-serving/load_serving_batch.py --date {{ ds }}` | ~25 s (44 documents) | documents batch `replace` + `upsert` |
+| 8 | `sante_streaming` | `airflow-scheduler` | `bash /opt/airflow/serving/check_serving_health.sh` | – | lecture seule ; échoue si streaming vide ou stale |
 
 \* Profil léger, 1 cœur Spark, bronze de 5,59 millions de lignes. Préfixe `spark-submit` commun :
 
