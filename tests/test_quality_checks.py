@@ -56,4 +56,26 @@ def test_quarantine_rate_and_report():
     bad = qc.check_quarantine_rate(200, 800, 0.01)
     assert good.ok and bad.ok is False and bad.valeur == 0.2
     text = qc.report([good, bad])
-    assert "ECHEC" in text and text.endswith("2 contrôle(s), 1 échec(s)")
+    assert "ECHEC" in text and "2 contrôle(s), 1 échec(s)" in text
+    assert text.endswith("QUALITY_STATUS=FAILED")
+    assert qc.report([good]).endswith("QUALITY_STATUS=OK")
+
+
+def test_range_bounds(spark):
+    df = spark.createDataFrame([(1, 10.0), (5, 0.0), (6, None), (None, -1.0)], "note int, prix double")
+    note = qc.check_range(df, "t", "note", 1, 5)
+    assert (note.controle, note.valeur, note.ok) == ("bornes", 2.0, False)  # 6 et NULL
+    assert qc.check_range(df, "t", "note", 1, 5, nullable=True).valeur == 1.0  # seulement 6
+    prix = qc.check_range(df, "t", "prix", 0, None, low_excluded=True)
+    assert (prix.valeur, prix.detail) == (3.0, "prix dans ]0, +inf]")  # 0, NULL et -1
+    assert qc.check_range(df.where("note = 1"), "t", "prix", 0, None, True).ok
+
+
+def test_every_check_belongs_to_a_layer():
+    """Le DAG lance --layer silver puis --layer gold : aucune table ne doit tomber entre les deux."""
+    names = (list(qc.UNIQUE_KEYS) + list(qc.REQUIRED_COLUMNS) + [b[0] for b in qc.BOUNDS]
+             + [r[0] for r in qc.REFERENCES] + [r[2] for r in qc.REFERENCES] + qc.FRESH_GOLD_TABLES)
+    assert {n.split(".", 1)[0] for n in names} == set(qc.LAYERS)
+    # une référence ne traverse pas les couches : chaque tâche du DAG lit uniquement sa couche
+    assert all(r[0].split(".")[0] == r[2].split(".")[0] for r in qc.REFERENCES)
+    assert qc.in_layers("gold.fait_ventes", ("gold",)) and not qc.in_layers("gold.fait_ventes", ("silver",))
