@@ -23,7 +23,7 @@ HDFS /datalake/bronze/olist/date=…           HDFS /datalake/bronze/synth/date=
                        ▼ silver_to_gold.py
   GOLD    schéma en étoile + ind_* + ref_* + serving     1 136 271 lignes, sans donnée personnelle
                        ▼ quality_checks.py --layer gold
-                       ▼ load_serving_batch.py
+                       ▼ serving/load_serving_batch.py
   MongoDB datapulse.indicateurs  ──►  Metabase (cartes ca_par_categorie, commandes_par_heure)
 ```
 
@@ -138,7 +138,7 @@ comportement observé, pas à des copies générées.
 
 `serving_indicateurs_batch` a exactement les champs des documents `datapulse.indicateurs`
 (`indicateur_id`, `nom`, `valeur`, `unite`, `type`, `categorie`, `periode`, `rang`,
-`window_end`, `updated_at`, `source`, `origine`). `load_serving_batch.py` les copie dans MongoDB
+`window_end`, `updated_at`, `source`, `origine`). [`serving/load_serving_batch.py`](../serving/load_serving_batch.py) les copie dans MongoDB
 avec un `_id` stable par emplacement (`ca_par_categorie|01` … `commandes_par_heure|24`) et un
 remplacement (upsert) : une relance réécrit les mêmes 44 documents, sans toucher ceux du
 streaming. Il refuse de publier une restitution incomplète. `updated_at` est une chaîne ISO UTC,

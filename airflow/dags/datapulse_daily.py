@@ -121,7 +121,7 @@ with DAG(
             "set -euo pipefail\n"
             + SPARK_SUBMIT
             + MONGO_PACKAGE
-            + "/opt/spark-apps/batch/load_serving_batch.py --date {{ ds }}\n"
+            + "/opt/spark-serving/load_serving_batch.py --date {{ ds }}\n"
         ),
     )
 
