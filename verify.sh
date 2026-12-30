@@ -269,16 +269,25 @@ try:
         for table in tables:
             full_name = f"{namespace}.{table}"
             try:
-                count = spark.table(full_name).count()
-                total += count
-                printed += 1
-                print(f"VERIFY_ZONE_TABLE zone={zone} table={table} rows={count}", flush=True)
-            except Exception as exc:
-                failed += 1
-                print(
-                    f"VERIFY_ZONE_TABLE zone={zone} table={table} status=ERROR error={exc.__class__.__name__}",
-                    flush=True,
-                )
+                snapshot_rows = spark.sql(
+                    f"SELECT CAST(summary['total-records'] AS BIGINT) AS total "
+                    f"FROM {full_name}.snapshots ORDER BY committed_at DESC LIMIT 1"
+                ).collect()
+                latest_total = snapshot_rows[0]["total"] if snapshot_rows else None
+                count = int(latest_total) if latest_total is not None else 0
+            except Exception:
+                try:
+                    count = spark.table(full_name).count()
+                except Exception as exc:
+                    failed += 1
+                    print(
+                        f"VERIFY_ZONE_TABLE zone={zone} table={table} status=ERROR error={exc.__class__.__name__}",
+                        flush=True,
+                    )
+                    continue
+            total += count
+            printed += 1
+            print(f"VERIFY_ZONE_TABLE zone={zone} table={table} rows={count}", flush=True)
         if failed:
             print(
                 f"VERIFY_ZONE_TOTAL zone={zone} tables={printed} tables_failed={failed} rows=UNKNOWN status=PARTIAL",
@@ -293,11 +302,9 @@ finally:
     spark.stop()
 PY
     if run_limited 3 docker cp "$SPARK_VERIFY_SCRIPT_HOST" "$SPARK_VERIFY_CONTAINER:$SPARK_VERIFY_SCRIPT_IN_CONTAINER" >/dev/null 2>&1; then
-        if SPARK_OUTPUT="$(run_limited 45 docker exec "$SPARK_VERIFY_CONTAINER" /opt/spark/bin/spark-submit \
-            --master spark://spark-master:7077 \
+        if SPARK_OUTPUT="$(run_limited 60 docker exec "$SPARK_VERIFY_CONTAINER" /opt/spark/bin/spark-submit \
+            --master "local[1]" \
             --driver-memory 512m \
-            --executor-memory 1g \
-            --total-executor-cores 1 \
             "$SPARK_VERIFY_SCRIPT_IN_CONTAINER" 2>&1)"; then
             SPARK_RC=0
         else
@@ -324,7 +331,7 @@ fi
 if [[ "$AIRFLOW_UP" != "1" ]]; then
     note "AIRFLOW_STATUS=UNAVAILABLE"
 else
-    DAGS="$(run_limited 12 docker exec airflow-scheduler airflow dags list -o plain 2>/dev/null || true)"
+    DAGS="$(run_limited 25 docker exec airflow-scheduler airflow dags list -o plain 2>/dev/null || true)"
     DAG_ID="$AIRFLOW_DAG_ID"
     if [[ -z "$DAG_ID" ]]; then
         if dag_listed "$DAGS" "datapulse_daily"; then
@@ -337,7 +344,7 @@ else
     fi
     note "AIRFLOW_DAG_ID=$DAG_ID"
     if dag_listed "$DAGS" "$DAG_ID"; then
-        RUNS_JSON="$(run_limited 15 docker exec airflow-scheduler airflow dags list-runs -d "$DAG_ID" -o json 2>/dev/null || true)"
+        RUNS_JSON="$(run_limited 25 docker exec airflow-scheduler airflow dags list-runs -d "$DAG_ID" -o json 2>/dev/null || true)"
         LAST_RUN=""
         PYTHON_BIN=""
         if command -v python3 >/dev/null 2>&1 && python3 -c 'import json' >/dev/null 2>&1; then

@@ -99,11 +99,11 @@ Orchestration : Airflow (batch quotidien + supervision du streaming)
 | Kafka (KRaft, 1 broker) + Kafdrop | ✅ Fait | `infra/kafka/compose.yml` |
 | HDFS (1 NameNode + 1 DataNode, réplication 1) | ✅ Fait | `infra/hadoop/compose.yml` |
 | Spark (1 master + 1 worker + streaming) | ✅ Fait | `infra/spark/compose.yml`, test d'écriture/lecture HDFS réussi, service `spark-streaming` |
-| Catalogue Iceberg (Hadoop) | 🔄 En cours | `infra/spark/spark-defaults.conf`, catalogue nommé `lakehouse` |
+| Catalogue Iceberg (Hadoop) | ✅ Fait | `infra/spark/spark-defaults.conf`, catalogue nommé `lakehouse` |
 | Airflow + PostgreSQL | ✅ Fait | Ablaye : `hello_datapulse` + `datapulse_daily`, contrôles qualité bloquants, retries ; run production à exécuter |
 | MongoDB + Metabase | ✅ Infra + dashboard | Ablaye : dashboard 8 cartes, correcteur lecture seule ; Mouhamed : données serving à alimenter |
 | Ingestion batch, jobs PySpark, schéma en étoile | ✅ Fait | Omar : bronze, silver et gold (schéma en étoile, indicateurs 6 à 9, références 4 et 5, cartes batch), time travel et évolution de schéma démontrés, 8 requêtes SQL, comparaison MapReduce / Spark, 107 contrôles qualité, chargement MongoDB ; documentation : [`docs/data_engineering.md`](docs/data_engineering.md) |
-| Producteur Kafka, streaming, restitution | 🔄 Partiel | Ablaye : intégration producer + topic 3 partitions + verify (code producer : Mouhamed) ; Mouhamed : streaming et restitution |
+| Producteur Kafka, streaming, restitution | ✅ Fait | Ablaye : intégration producer + topic 3 partitions + verify (code producer : Mouhamed) ; Mouhamed : streaming et restitution |
 | `verify.sh`, hébergement, HTTPS | 🔄 Partiel | Ablaye : `verify.sh`, proxy local Caddy, HTTPS interne + `basic_auth`, template production `infra/proxy/compose.prod.yml` ; domaine/production réel restant |
 
 Cette table est mise à jour à chaque fusion dans `main`.
