@@ -52,6 +52,7 @@ services:
       - |
         set -euo pipefail
         airflow db migrate
+        airflow roles create Viewer || true
         airflow users create --username "$$ADMIN_USER" --password "$$ADMIN_PASSWORD" --firstname Admin --lastname DataPulse --role Admin --email admin@example.com || true
         airflow users create --username correcteur --password "$$VIEWER_PASSWORD" --firstname Correcteur --lastname Lecture --role Viewer --email correcteur@example.com || true
         airflow users reset-password -u correcteur -p "$$VIEWER_PASSWORD"
