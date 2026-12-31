@@ -62,8 +62,8 @@ services:
         done
         hdfs dfsadmin -safemode wait >/dev/null 2>&1 || true
         hdfs dfs -mkdir -p /datalake
-        hdfs dfs -mkdir -p /datalake/bronze /datalake/warehouse
-        hdfs dfs -chown spark:supergroup /datalake/bronze /datalake/warehouse
+        hdfs dfs -mkdir -p /datalake/bronze /datalake/warehouse /datalake/checkpoints/streaming
+        hdfs dfs -chown spark:supergroup /datalake/bronze /datalake/warehouse /datalake/checkpoints
         hdfs dfs -setfacl -R -m "user:$${HDFS_CORRECTEUR_USER}:r-x" /datalake
         hdfs dfs -setfacl -m "default:user:$${HDFS_CORRECTEUR_USER}:r-x" /datalake
         hdfs dfs -setfacl -m "default:user:$${HDFS_CORRECTEUR_USER}:r-x" /datalake/bronze

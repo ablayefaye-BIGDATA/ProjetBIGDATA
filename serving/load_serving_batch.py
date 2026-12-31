@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Charge les cartes batch de gold.serving_indicateurs_batch dans MongoDB.
 
-La table Iceberg contient les deux cartes historiques du tableau de bord :
+La table Iceberg (produite par spark/batch/silver_to_gold.py) contient les deux
+cartes historiques du tableau de bord :
   - ca_par_categorie    (20 lignes) ;
   - commandes_par_heure (24 lignes).
 
@@ -14,10 +15,10 @@ Il utilise le connecteur MongoDB Spark en mode replace + upsert : un second
 chargement met à jour les mêmes documents au lieu de les dupliquer.
 
 Lancement (le dossier serving/ est monté sur /opt/spark-serving) :
-    docker exec spark-master /opt/spark/bin/spark-submit \
-      --master spark://spark-master:7077 \
-      --packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1,org.mongodb.spark:mongo-spark-connector_2.12:10.4.0 \
-      --driver-memory 512m --executor-memory 768m --total-executor-cores 1 \
+    docker exec spark-master /opt/spark/bin/spark-submit \\
+      --master spark://spark-master:7077 \\
+      --packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1,org.mongodb.spark:mongo-spark-connector_2.12:10.4.0 \\
+      --driver-memory 512m --executor-memory 768m --total-executor-cores 1 \\
       /opt/spark-serving/load_serving_batch.py --date 2026-12-07
 """
 from __future__ import annotations
@@ -50,6 +51,31 @@ REQUIRED_COLUMNS = (
     "source",
     "origine",
 )
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Charge les cartes batch dans MongoDB.")
+    parser.add_argument("--date", help="Date d'exécution (informative, ne filtre pas la table).")
+    parser.add_argument("--catalog", default=CATALOG)
+    parser.add_argument("--table", default=DEFAULT_TABLE)
+    parser.add_argument("--mongo-uri", default=os.getenv("MONGO_URI", ""))
+    parser.add_argument("--mongo-db", default=os.getenv("MONGO_DB", DEFAULT_MONGO_DB))
+    parser.add_argument(
+        "--mongo-collection",
+        default=os.getenv("MONGO_COLLECTION", DEFAULT_MONGO_COLLECTION),
+    )
+    return parser.parse_args(argv)
+
+
+def build_spark() -> SparkSession:
+    return (
+        SparkSession.builder.appName("datapulse-serving-load-batch")
+        .config("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
+        .config(f"spark.sql.catalog.{CATALOG}", "org.apache.iceberg.spark.SparkCatalog")
+        .config(f"spark.sql.catalog.{CATALOG}.type", "hadoop")
+        .config(f"spark.sql.catalog.{CATALOG}.warehouse", "hdfs://namenode:8020/datalake/warehouse")
+        .getOrCreate()
+    )
 
 
 def prepare_documents(df: DataFrame) -> DataFrame:
@@ -121,34 +147,22 @@ def write_mongo(df: DataFrame, uri: str, database: str, collection: str) -> None
     )
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Charge les cartes batch gold dans MongoDB.")
-    parser.add_argument("--date", default="", help="date d'exécution AAAA-MM-JJ (traçabilité)")
-    parser.add_argument("--catalog", default=CATALOG)
-    parser.add_argument("--table", default=DEFAULT_TABLE)
-    parser.add_argument("--mongo-uri", default=os.getenv("MONGO_URI", ""))
-    parser.add_argument("--mongo-db", default=os.getenv("MONGO_DB", DEFAULT_MONGO_DB))
-    parser.add_argument(
-        "--mongo-collection",
-        default=os.getenv("MONGO_COLLECTION", DEFAULT_MONGO_COLLECTION),
-    )
-    args = parser.parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
 
     if not args.mongo_uri:
-        sys.exit("MONGO_URI est requis pour charger les cartes batch dans MongoDB.")
+        print("ERREUR : MONGO_URI absent.", file=sys.stderr)
+        return 1
 
-    suffix = "-" + args.date if args.date else ""
-    spark = SparkSession.builder.appName("load-serving-batch" + suffix).getOrCreate()
-    spark.conf.set("spark.sql.session.timeZone", "UTC")
-    spark.conf.set("spark.sql.ansi.enabled", "false")
+    spark = build_spark()
+    spark.sparkContext.setLogLevel("WARN")
+
     try:
         full_name = f"{args.catalog}.{args.table}"
         documents = prepare_documents(spark.table(full_name))
         validate_indicators(documents)
         check_counts(documents)
         count = documents.count()
-        if count == 0:
-            raise ValueError(f"{full_name} ne contient aucun document à charger.")
         write_mongo(documents, args.mongo_uri, args.mongo_db, args.mongo_collection)
         print(
             f"[serving] {count} documents batch chargés dans "
@@ -157,7 +171,8 @@ def main() -> None:
         )
     finally:
         spark.stop()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
