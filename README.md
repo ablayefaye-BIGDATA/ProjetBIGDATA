@@ -15,7 +15,14 @@ Plateforme qui croise un historique de commerce en ligne (traité en batch) avec
 ## Liens
 
 - Dépôt : https://github.com/ablayefaye-BIGDATA/ProjetBIGDATA
-- Plateforme en ligne : https://\<domaine\> (à compléter après le déploiement)
+- Plateforme déployée (VPS `2.31.1.163`, HTTP sans domaine) :
+  - Tableau de bord Metabase (via proxy Caddy) : http://2.31.1.163:8088/dashboard/2
+  - Vue live 60 s : http://2.31.1.163:8088/dashboard-live?src=/dashboard
+  - Airflow : http://2.31.1.163:8081
+  - Spark UI (basic auth `admin` / `correcteur`) : http://2.31.1.163:8082
+  - HDFS NameNode (basic auth `admin` / `correcteur`) : http://2.31.1.163:8083
+  - Kafdrop, interface Kafka (basic auth `admin` / `correcteur`) : http://2.31.1.163:8084
+  - Identifiants : annexe confidentielle du rapport (jamais dans Git)
 - Vidéo de démonstration : \<lien non répertorié\> (à compléter)
 - Fiche de vérification pour le correcteur : voir [GRADING.md](GRADING.md)
 
@@ -104,7 +111,7 @@ Orchestration : Airflow (batch quotidien + supervision du streaming)
 | MongoDB + Metabase | ✅ Infra + dashboard | Ablaye : dashboard 8 cartes, correcteur lecture seule ; Mouhamed : données serving à alimenter |
 | Ingestion batch, jobs PySpark, schéma en étoile | ✅ Fait | Omar : bronze, silver et gold (schéma en étoile, indicateurs 6 à 9, références 4 et 5, cartes batch), time travel et évolution de schéma démontrés, 8 requêtes SQL, comparaison MapReduce / Spark, 107 contrôles qualité, chargement MongoDB ; documentation : [`docs/data_engineering.md`](docs/data_engineering.md) |
 | Producteur Kafka, streaming, restitution | ✅ Fait | Ablaye : intégration producer + topic 3 partitions + verify (code producer : Mouhamed) ; Mouhamed : streaming et restitution |
-| `verify.sh`, hébergement, HTTPS | 🔄 Partiel | Ablaye : `verify.sh`, proxy local Caddy, HTTPS interne + `basic_auth`, template production `infra/proxy/compose.prod.yml` ; domaine/production réel restant |
+| `verify.sh`, hébergement, HTTPS | 🔄 Partiel | Ablaye : `verify.sh`, proxy Caddy, déploiement VPS `2.31.1.163` en HTTP (8081, 8082–8084, 8088) avec `basic_auth`, HTTPS interne + template production `infra/proxy/compose.prod.yml` ; domaine/TLS restant |
 
 Cette table est mise à jour à chaque fusion dans `main`.
 
@@ -190,21 +197,21 @@ Cette table est mise à jour à chaque fusion dans `main`.
 
 ## Services et adresses
 
-Les interfaces ne sont ouvertes que sur `127.0.0.1` (votre machine). Les adresses internes sont celles à utiliser **entre conteneurs**, par exemple dans vos jobs Spark.
+En local, les ports sont liés à `127.0.0.1` (votre machine). Sur le VPS `2.31.1.163`, seuls les ports **8081** (Airflow) et **8082, 8083, 8084, 8088** (proxy Caddy, avec `basic_auth`) sont exposés publiquement en HTTP ; les ports 3000, 8080, 9000, 9870, 27017 et 8443–8446 restent liés à `127.0.0.1`. Les adresses internes sont celles à utiliser **entre conteneurs**, par exemple dans vos jobs Spark.
 
-| Service | Interface locale | Adresse interne (Docker) |
-|---|---|---|
-| Kafka | n/a | `kafka:9092` (services internes PLAINTEXT local) ; `kafka:9094` (SASL/SCRAM) |
-| Kafdrop (interface Kafka) | http://localhost:8084 (proxy `admin`) ; http://localhost:9000 (direct local) | `kafka:9092` local admin ; `kafka:9094` correcteur SASL read-only |
-| HDFS NameNode | http://localhost:8083 (proxy `basic_auth`) ; http://localhost:9870 (direct local) | `hdfs://namenode:8020` |
-| Spark master | http://localhost:8082 (proxy `basic_auth`) ; http://localhost:8080 (direct local) | `spark://spark-master:7077` |
-| Spark streaming | n/a (logs `docker compose logs spark-streaming`) | `spark://spark-master:7077`, Kafka, HDFS, MongoDB |
-| Catalogue Iceberg | n/a | catalogue `lakehouse` (tables `lakehouse.bronze.*`, `lakehouse.silver.*`, `lakehouse.gold.*`) |
-| Airflow | http://localhost:8081 | n/a |
-| MongoDB | `localhost:27017` | `mongo:27017` |
-| Metabase | http://localhost:3000 | n/a |
-| Proxy local Caddy | http://localhost:8088/dashboard-live?src=/dashboard ; `https://localhost:8443` | `https://localhost:8444` Spark ; `https://localhost:8445` HDFS ; `https://localhost:8446` Kafka |
-| Producer Kafka | n/a (logs `docker compose logs producer`) | `kafka:9092`, topic `datapulse_events` |
+| Service | Interface locale | Interface publique (VPS `2.31.1.163`) | Adresse interne (Docker) |
+|---|---|---|---|
+| Kafka | n/a | non exposé | `kafka:9092` (services internes PLAINTEXT local) ; `kafka:9094` (SASL/SCRAM) |
+| Kafdrop (interface Kafka) | http://localhost:8084 (proxy `admin`) ; http://localhost:9000 (direct local) | http://2.31.1.163:8084 (proxy `basic_auth`) | `kafka:9092` local admin ; `kafka:9094` correcteur SASL read-only |
+| HDFS NameNode | http://localhost:8083 (proxy `basic_auth`) ; http://localhost:9870 (direct local) | http://2.31.1.163:8083 (proxy `basic_auth`) | `hdfs://namenode:8020` |
+| Spark master | http://localhost:8082 (proxy `basic_auth`) ; http://localhost:8080 (direct local) | http://2.31.1.163:8082 (proxy `basic_auth`) | `spark://spark-master:7077` |
+| Spark streaming | n/a (logs `docker compose logs spark-streaming`) | non exposé | `spark://spark-master:7077`, Kafka, HDFS, MongoDB |
+| Catalogue Iceberg | n/a | non exposé | catalogue `lakehouse` (tables `lakehouse.bronze.*`, `lakehouse.silver.*`, `lakehouse.gold.*`) |
+| Airflow | http://localhost:8081 | http://2.31.1.163:8081 | n/a |
+| MongoDB | `localhost:27017` | non exposé | `mongo:27017` |
+| Metabase | http://localhost:3000 | via le proxy : http://2.31.1.163:8088/dashboard/2 (port 3000 non exposé) | n/a |
+| Proxy Caddy | http://localhost:8088/dashboard-live?src=/dashboard ; `https://localhost:8443` | http://2.31.1.163:8088/dashboard ; http://2.31.1.163:8088/dashboard-live?src=/dashboard | `https://localhost:8444` Spark ; `https://localhost:8445` HDFS ; `https://localhost:8446` Kafka |
+| Producer Kafka | n/a (logs `docker compose logs producer`) | non exposé | `kafka:9092`, topic `datapulse_events` |
 
 ## Commandes utiles
 
