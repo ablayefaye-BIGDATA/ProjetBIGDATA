@@ -301,6 +301,7 @@ try:
 finally:
     spark.stop()
 PY
+    chmod 644 "$SPARK_VERIFY_SCRIPT"
     if run_limited 3 docker cp "$SPARK_VERIFY_SCRIPT_HOST" "$SPARK_VERIFY_CONTAINER:$SPARK_VERIFY_SCRIPT_IN_CONTAINER" >/dev/null 2>&1; then
         if SPARK_OUTPUT="$(run_limited 60 docker exec "$SPARK_VERIFY_CONTAINER" /opt/spark/bin/spark-submit \
             --master "local[1]" \
