@@ -99,11 +99,11 @@ Orchestration : Airflow (batch quotidien + supervision du streaming)
 | Kafka (KRaft, 1 broker) + Kafdrop | ✅ Fait | `infra/kafka/compose.yml` |
 | HDFS (1 NameNode + 1 DataNode, réplication 1) | ✅ Fait | `infra/hadoop/compose.yml` |
 | Spark (1 master + 1 worker + streaming) | ✅ Fait | `infra/spark/compose.yml`, test d'écriture/lecture HDFS réussi, service `spark-streaming` |
-| Catalogue Iceberg (Hadoop) | 🔄 En cours | `infra/spark/spark-defaults.conf`, catalogue nommé `lakehouse` |
+| Catalogue Iceberg (Hadoop) | ✅ Fait | `infra/spark/spark-defaults.conf`, catalogue nommé `lakehouse` |
 | Airflow + PostgreSQL | ✅ Fait | Ablaye : `hello_datapulse` + `datapulse_daily`, contrôles qualité bloquants, retries ; run production à exécuter |
 | MongoDB + Metabase | ✅ Infra + dashboard | Ablaye : dashboard 8 cartes, correcteur lecture seule ; Mouhamed : données serving à alimenter |
 | Ingestion batch, jobs PySpark, schéma en étoile | ✅ Fait | Omar : bronze, silver et gold (schéma en étoile, indicateurs 6 à 9, références 4 et 5, cartes batch), time travel et évolution de schéma démontrés, 8 requêtes SQL, comparaison MapReduce / Spark, 107 contrôles qualité, chargement MongoDB ; documentation : [`docs/data_engineering.md`](docs/data_engineering.md) |
-| Producteur Kafka, streaming, restitution | 🔄 Partiel | Ablaye : intégration producer + topic 3 partitions + verify (code producer : Mouhamed) ; Mouhamed : streaming et restitution |
+| Producteur Kafka, streaming, restitution | ✅ Fait | Ablaye : intégration producer + topic 3 partitions + verify (code producer : Mouhamed) ; Mouhamed : streaming et restitution |
 | `verify.sh`, hébergement, HTTPS | 🔄 Partiel | Ablaye : `verify.sh`, proxy local Caddy, HTTPS interne + `basic_auth`, template production `infra/proxy/compose.prod.yml` ; domaine/production réel restant |
 
 Cette table est mise à jour à chaque fusion dans `main`.
@@ -183,7 +183,7 @@ Cette table est mise à jour à chaque fusion dans `main`.
    - **Requêtes analytiques** (8 requêtes Spark SQL commentées sur le schéma en étoile, dont un contrôle de cohérence des cartes du tableau de bord, `sql/analyses/requetes_gold.sql`) : même commande avec `/opt/spark-apps/batch/run_sql.py /opt/sql/analyses/requetes_gold.sql` (le dossier `sql/` est monté sur `/opt/sql` ; recréer `spark-master` une fois avec `docker compose up -d spark-master`).
    - **Comparaison MapReduce / Spark** (indicateur 6 calculé par 2 jobs Hadoop Streaming puis par Spark, résultats vérifiés identiques) : `bash mapreduce/run_comparison.sh 2026-12-07`. Résultats et analyse dans [`mapreduce/README.md`](mapreduce/README.md).
    - **Contrôles qualité** (107 contrôles : volume, unicité, non-nul, bornes, intégrité, fraîcheur, quarantaine ; résultats dans `lakehouse.audit.controles_qualite`, code de sortie 1 en cas d'échec) : même commande `spark-submit` avec `/opt/spark-apps/batch/quality_checks.py --date 2026-12-07 [--layer silver|gold]`.
-   - **Cartes batch → MongoDB** (`gold.serving_indicateurs_batch` copiée dans `datapulse.indicateurs`) : même commande avec `--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1,org.mongodb.spark:mongo-spark-connector_2.12:10.4.0 /opt/spark-apps/batch/load_serving_batch.py --date 2026-12-07`. Enchaînement et commandes du DAG quotidien : [`spark/batch/README.md`](spark/batch/README.md).
+   - **Cartes batch → MongoDB** (`gold.serving_indicateurs_batch` copiée dans `datapulse.indicateurs`) : même commande avec `--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1,org.mongodb.spark:mongo-spark-connector_2.12:10.4.0 /opt/spark-serving/load_serving_batch.py --date 2026-12-07` (script `serving/load_serving_batch.py`, dossier `serving/` monté sur `/opt/spark-serving`). Enchaînement et commandes du DAG quotidien : [`spark/batch/README.md`](spark/batch/README.md).
 6. Vérifier : `./verify.sh` puis `make test` (ou `make test-docker` si Python 3.11 + Java 17 ne sont pas installés localement)
 
 **Chaque membre fait tourner sa propre copie de la plateforme sur sa machine** : les données et les topics créés chez l'un ne sont pas visibles chez les autres. Seul le code est partagé, via GitHub.

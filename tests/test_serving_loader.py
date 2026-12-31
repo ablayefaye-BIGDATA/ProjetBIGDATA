@@ -39,10 +39,10 @@ def test_prepare_documents_adds_stable_unique_ids(spark):
     documents = loader.prepare_documents(frame(spark))
     ids = sorted(row["_id"] for row in documents.select("_id").collect())
     assert ids == [
-        "ca_par_categorie|health",
-        "ca_par_categorie|toys",
-        "commandes_par_heure|00h",
-        "commandes_par_heure|01h",
+        "ca_par_categorie|01",
+        "ca_par_categorie|02",
+        "commandes_par_heure|01",
+        "commandes_par_heure|02",
     ]
     assert "_processed_at" not in documents.columns
 

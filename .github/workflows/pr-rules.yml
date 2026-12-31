@@ -1,0 +1,20 @@
+name: PR Rules
+on: [pull_request]
+jobs:
+  branch-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Vérifier la branche source et la branche cible
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          case "$HEAD_REF" in
+            feat/*|fix/*|chore/*|hotfix/*) ;;
+            *) echo "::error::Branche source '$HEAD_REF' non autorisée (attendu : feat/*, fix/*, chore/* ou hotfix/*)."; exit 1 ;;
+          esac
+          if [ "$BASE_REF" != "main" ]; then
+            echo "::error::La PR doit cibler 'main' (branche cible actuelle : '$BASE_REF')."
+            exit 1
+          fi
+          echo "Règles de branche OK : $HEAD_REF -> $BASE_REF"

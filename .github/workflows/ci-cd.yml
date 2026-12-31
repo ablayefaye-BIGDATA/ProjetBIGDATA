@@ -1,0 +1,68 @@
+name: CI-CD
+on: [push, pull_request]
+jobs:
+  qualite-code:
+    name: Qualité du code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Syntaxe YAML des workflows
+        run: |
+          pip install -q pyyaml
+          python -c "import yaml, glob; [yaml.safe_load(open(f)) for f in sorted(glob.glob('.github/workflows/*.yml'))]; print('YAML OK')"
+      - name: Shellcheck sur verify.sh
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          shellcheck verify.sh
+      - name: Valider la configuration Docker Compose
+        run: |
+          cp .env.example .env
+          docker compose config -q
+
+  secrets:
+    name: Détection de secrets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan Gitleaks sur tout l'historique
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  tests:
+    name: Tests unitaires
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: pip install -r requirements-dev.txt
+      - run: pytest tests/
+
+  deploiement:
+    name: Déploiement en production
+    needs: [qualite-code, secrets, tests]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Vérifier la configuration du serveur cible
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ]; then
+            echo "Déploiement ignoré : secret DEPLOY_HOST non configuré (hébergement non arrêté)."
+            exit 0
+          fi
+          echo "Déploiement vers $DEPLOY_HOST : mettre à jour le code, redémarrer les services via docker compose, puis relancer ./verify.sh. Retour arrière : redéployer le commit précédent."

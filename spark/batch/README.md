@@ -21,7 +21,7 @@ download_olist -> bronze_olist -> synth_history -> bronze_synth -> silver
 | 6 | `quality_controls` | `spark-master` | `spark-submit … quality_checks.py --layer silver --date {{ ds }} --max-quarantine-ratio 0.10` | 1 min 59 (53 contrôles) | résultats silver remplacés pour `_run_date` |
 | 7 | `gold` | `spark-master` | `spark-submit … silver_to_gold.py --date {{ ds }}` | 2 min 06 à 2 min 24 | tables gold remplacées (un instantané Iceberg par exécution) |
 | 8 | `quality_gold` | `spark-master` | `spark-submit … quality_checks.py --layer gold --date {{ ds }}` | 1 min 04 (54 contrôles) | résultats gold remplacés pour `_run_date` |
-| 9 | `serving_batch` | `spark-master` | `spark-submit … --packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1,org.mongodb.spark:mongo-spark-connector_2.12:10.4.0 load_serving_batch.py --date {{ ds }}` | 25 à 31 s | 44 documents remplacés (`_id` stables, upsert) |
+| 9 | `serving_batch` | `spark-master` | `spark-submit … --packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1,org.mongodb.spark:mongo-spark-connector_2.12:10.4.0 /opt/spark-serving/load_serving_batch.py --date {{ ds }}` | 25 à 31 s | 44 documents remplacés (`_id` stables, upsert) |
 
 \* Profil léger, 1 cœur Spark, bronze de 5,59 millions de lignes. Préfixe `spark-submit` commun :
 
@@ -39,15 +39,16 @@ documents de `datapulse.indicateurs` (contrat serving de `GRADING.md`) : 44 lign
 `ca_par_categorie` (CA historique des 20 premières catégories) et 24 pour `commandes_par_heure`
 (`periode` = `00h` … `23h`, la carte triant sur ce champ).
 
-`load_serving_batch.py` les copie dans MongoDB avec le connecteur Spark (même connecteur que le
+[`serving/load_serving_batch.py`](../../serving/load_serving_batch.py) (monté sur `/opt/spark-serving`) les copie dans MongoDB avec le connecteur Spark (même connecteur que le
 streaming) :
 
 - `_id` = `<indicateur_id>|<rang>` (`ca_par_categorie|01` … `commandes_par_heure|24`), écriture en
   remplacement (`operationType=replace`, upsert) : une relance réécrit les 44 mêmes documents,
   sans doublon, et les documents du streaming ne sont pas touchés ;
-- refus de publier si une carte n'a pas exactement 20 ou 24 lignes ;
-- `MONGO_URI` lu dans l'environnement de `spark-master` (`infra/spark/compose.yml`) ; `--dry-run`
-  affiche les documents sans rien écrire.
+- refus de publier si une carte n'a pas exactement 20 ou 24 lignes, ou si la table contient un
+  autre indicateur ;
+- `MONGO_URI` lu dans l'environnement de `spark-master` (`infra/spark/compose.yml`) ; sans lui,
+  le job échoue avant tout chargement.
 
 `updated_at` et `window_end` sont des **chaînes ISO UTC** (`2026-12-10T13:33:21Z`), comme dans le
 streaming : dans MongoDB, une date BSON est toujours triée avant une chaîne, et `verify.sh` (tri
