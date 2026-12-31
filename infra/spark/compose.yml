@@ -4,7 +4,7 @@ services:
     container_name: spark-master
     hostname: spark-master
     restart: unless-stopped
-    mem_limit: 768m
+    mem_limit: 1536m
     command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
     environment:
       SPARK_MASTER_HOST: spark-master
