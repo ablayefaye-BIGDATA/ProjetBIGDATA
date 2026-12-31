@@ -313,7 +313,12 @@ PY
         printf '%s\n' "$SPARK_OUTPUT" | grep -E '^(VERIFY_|BRONZE_TOTAL=|SILVER_TOTAL=|GOLD_TOTAL=)' || true
         if [[ "$SPARK_RC" != "0" ]]; then
             note "SPARK_STATUS=ERROR"
-            printf '%s\n' "$SPARK_OUTPUT" | grep -E '(ERROR|Exception|Traceback|Caused by:)' | tail -20 || true
+            note "SPARK_ERROR_RC=$SPARK_RC"
+            if [[ -n "$SPARK_OUTPUT" ]]; then
+                printf '%s\n' "$SPARK_OUTPUT" | tail -30
+            else
+                note "SPARK_ERROR_OUTPUT=EMPTY"
+            fi
         fi
     else
         note "SPARK_STATUS=COPY_ERROR"
